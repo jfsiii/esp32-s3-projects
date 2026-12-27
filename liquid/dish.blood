@@ -23,7 +23,8 @@ const REACH2: f32 = REACH * REACH
 /// Neighbours are found once a frame and used by every step in it. Looking farther out than one radius would catch
 /// those that drift into reach during the frame, but listed 40% more pairs for no change that showed.
 const FIND2: f32 = 644.5313
-/// How many pairs of neighbours the dish remembers. A pool standing on its edge has about 5500.
+/// How many pairs of neighbours the dish remembers. A standing pool lists 6000 to 8400, and rough handling of
+/// mercury, which packs tightest, 8800.
 const MOST_PAIRS: u32 = 10240
 /// One frame, in seconds.
 const STEP: f32 = 0.016666668
@@ -83,48 +84,55 @@ pub struct Feel {
     tide: f32,
     /// Steps in a frame, 1 to 4.
     steps: u32,
+    /// How hard sound shakes it, each particle its own way, so that it shivers where it is. At 0 it is as it first
+    /// was: sound threw it outward in five arms and lifted it against gravity, which no liquid does.
+    shiver: f32,
+    /// When the dish turns, the liquid stays behind and comes round a circle. This is the share of the dish's
+    /// turning that it catches up with each frame. At 0 it is as it first was: a sideways shove, which flung the
+    /// liquid out to the wall in a ring.
+    slip: f32,
 }
 
 pub const MERCURY: u32 = 0
 pub const BLOOD: u32 = 1
 
-/// `pull` is how gravity feels, and how fast everything else is with it:
-/// 0 is the liquid as it first was, which falls as if through syrup. Both liquids are the same then, and
-///   test/compare_fluid.cpp holds it against the C++.
-/// 1 falls across the dish in 0.60 s at 1 g, in one step a frame.
-/// 2 takes two steps a frame and falls across in 0.27 s.
-/// 3 takes three and falls across in 0.18 s. Free fall would take 0.08 s.
+/// `pull` is how strong gravity is. 0 is the liquid as it first was, which falls as if through syrup: both liquids
+/// are the same then, and test/compare_fluid.cpp holds it against the C++. 1 to 3 take two steps a frame, tilt as it
+/// really is, and differ in nothing but gravity, so a liquid is the same liquid at each.
 pub fn feel_of(liquid: u32, pull: u32) -> Feel {
     let feel = Feel {
         rest: 2.68, stiff: 0.35, near: 0.46, mix: 0.16, drag: 0.016, bounce: 1.25, cling: 0.0,
-        gravity: 0.45, curve: 1.0, soft: 0.12, limit: 0.0, brake: 0.004, tide: 1.0, steps: 1,
+        gravity: 0.45, curve: 1.0, soft: 0.12, limit: 0.0, brake: 0.004, tide: 1.0, steps: 1, shiver: 0.0, slip: 0.0,
     }
     if pull == 0 { return feel }
-    // More than about 0.65 in one step and the pool never comes to rest, and the thin liquid needs less still.
-    if pull == 1 {
-        feel.gravity = 0.52
-    } else {
-        feel.gravity = if pull == 2 { 0.6f32 } else { 0.55f32 }
-        feel.curve = 0.0
-        feel.soft = 1.0
-        feel.steps = if pull == 2 { 2u32 } else { 3u32 }
-    }
+    feel.steps = 2
+    feel.shiver = 0.4
+    feel.curve = 0.0
+    feel.soft = 1.0
+    // More than about 0.65 in a step and the pool never comes to rest.
+    feel.gravity = if pull == 1 { 0.3f32 } else if pull == 2 { 0.45f32 } else { 0.6f32 }
     if liquid == BLOOD {
-        // Thick, and it wets the glass: it creeps, stops dead at the wall and drags along it. Thicker than 0.24 and
-        // neighbours overshoot each other's speed.
+        // Thick, and it wets the glass: it spreads wide, creeps at its own pace however steep the tilt, stops dead
+        // at the wall and drags along it. Thicker than 0.24 and neighbours overshoot each other's speed. More drag
+        // would slow it too, but mostly at small tilts, where it is slow already.
+        feel.rest = 2.3
         feel.mix = 0.2
         feel.drag = 0.05
         feel.bounce = 1.0
         feel.cling = 0.7
-        feel.limit = 9.0
+        feel.limit = 6.0
+        feel.slip = 0.2
     } else {
-        // Thin and heavy, and it doesn't wet anything: it runs, sloshes and springs off the wall.
-        // In one step a frame it has half the steps to calm down in, so it loses twice as much in each.
-        feel.mix = if pull == 1 { 0.11f32 } else { 0.06f32 }
-        feel.drag = if pull == 1 { 0.016f32 } else { 0.008f32 }
+        // Thin and heavy, and it wets nothing: it pulls itself into a tight bead, runs, sloshes and springs off
+        // the wall. Thinner than this and its pool doesn't settle.
+        feel.rest = 3.6
+        feel.stiff = 0.45
+        feel.mix = 0.06
+        feel.drag = 0.008
         feel.bounce = 1.5
-        feel.tide = 0.7
+        feel.tide = 0.4
         feel.limit = 14.0
+        feel.slip = 0.04
     }
     feel
 }
@@ -145,6 +153,8 @@ pub struct Dish {
     move_y: f32
     held: f32
     was_loud: f32
+    /// How fast the liquid itself is turning with the dish, in radians a second.
+    follow: f32
     feel: Feel
     /// Each particle's neighbours after it in `particles`: those of particle i are others[starts[i]..starts[i + 1]].
     starts: [u16; 513]
@@ -207,6 +217,7 @@ pub fn pour(mut dish: Dish) {
     dish.was_touched = false
     dish.held = 0.0
     dish.was_loud = 0.0
+    dish.follow = 0.0
 }
 
 /// Moves everything on by 1/60 s.
@@ -466,12 +477,22 @@ fn outside(mut dish: Dish, world: World, share: f32) {
     // Lying flat, slow tides keep it alive and a weak spring keeps it off the wall. Tilting drowns both.
     let flat = larger(0.0, 1.0f32 - 40.0 * tilt2) * feel.tide
     // The liquid lags behind when the dish turns under it.
-    dish.lag = (world.spin - dish.spin) * STEP * share
+    let turn = 0.0f32
+    if feel.slip > 0.0 {
+        turn = between((world.spin - dish.follow) * STEP, -0.3, 0.3)
+        dish.follow += (world.spin - dish.follow) * feel.slip
+        dish.lag = 0.0
+    } else {
+        dish.lag = (world.spin - dish.spin) * STEP * share
+    }
     dish.spin = world.spin
+    let turn_sin = wave(turn)
+    let turn_cos = wave(turn + 1.570796)
     // A sudden sound jolts it, and a lasting one raises a crown that slowly turns.
     let jolt = larger(0.0, world.loudness - dish.was_loud - 0.12) * 9.0 * share
     dish.was_loud = larger(world.loudness, dish.was_loud * 0.93)
     let crown = world.loudness * 0.62
+    let shiver = feel.shiver * world.loudness
     let time = dish.time
     let turn_x = wave(time * 1.9 + 1.570796)
     let turn_y = wave(time * 1.9)
@@ -490,7 +511,16 @@ fn outside(mut dish: Dish, world: World, share: f32) {
             ax += flat * (0.030f32 * tide - 0.012f32 * eddy - x * 0.0008)
             ay += flat * (0.030f32 * eddy - 0.012f32 * tide - y * 0.0008)
         }
-        if loud {
+        if turn != 0.0 {
+            dish.particles[i].x = CENTER + x * turn_cos + y * turn_sin
+            dish.particles[i].y = CENTER + y * turn_cos - x * turn_sin
+            dish.particles[i].vx = p.vx * turn_cos + p.vy * turn_sin
+            dish.particles[i].vy = p.vy * turn_cos - p.vx * turn_sin
+        }
+        if shiver > 0.0 {
+            ax += shiver * wave(0.37f32 * x + 0.23 * y + time * 31.0)
+            ay += shiver * wave(0.41f32 * y - 0.19 * x + time * 27.0)
+        } else if loud {
             let ox = p.x - middle_x
             let oy = p.y - middle_y
             let inverse = inverse_sqrt(ox * ox + oy * oy + 400.0)

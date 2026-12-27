@@ -103,7 +103,11 @@ static void behaves(Dish &dish) {
   World loud = tilted(0, 1);
   loud.loudness = 0.9f;
   Summary crown = run(shouted, loud, 60);
-  check("a shout throws it up", crown.y < pool.y - 20 && crown.spread > pool.spread * 1.15f);
+  if (pull_now == 0)
+    check("a shout throws it up", crown.y < pool.y - 20 && crown.spread > pool.spread * 1.15f);
+  else  // the liquids that came later only shiver, as a real one would
+    check("a shout makes it shiver where it is", crown.speed > pool.speed + 0.1f && fabsf(crown.y - pool.y) < 15 &&
+                                                   crown.spread < pool.spread * 1.1f);
   check("and silence lets it settle", run(shouted, tilted(0, 1), 700).speed < 0.4f);
 
   static Dish spun;
@@ -114,7 +118,18 @@ static void behaves(Dish &dish) {
   World turn = still();
   turn.spin = 6;
   const float turned = run(spun, turn, 1).turning;
-  check("turning the dish clockwise leaves the liquid behind", turned < before - 20);
+  if (pull_now == 0) {
+    check("turning the dish clockwise leaves the liquid behind", turned < before - 20);
+  } else {
+    // It stays behind by coming round a circle, as far from the middle as it was, and is not thrown outward.
+    static Dish carried;
+    carried = dish;
+    World round = tilted(0, 1);
+    round.spin = 6;
+    const Summary start = look(carried), moved = run(carried, round, 1);
+    const float far = hypotf(start.x - CENTER, start.y - CENTER), still_far = hypotf(moved.x - CENTER, moved.y - CENTER);
+    check("turning the dish clockwise carries the liquid round", moved.x > start.x + 4 && fabsf(still_far - far) < 2);
+  }
   printf("     flat speed %.2f, pool speed %.2f, tap speed %.2f, shout lifts %.0f px, turning %.0f\n", flat.speed,
          pool.speed, tapped, pool.y - crown.y, turned - before);
 }
@@ -155,7 +170,7 @@ int main() {
 
 #ifdef FLUID_IN_BLOOD
   // Every way gravity can feel, with both liquids. The rows are the most frames to cross the dish at 1 g.
-  static const int most_frames[4] = {75, 50, 26, 20};
+  static const int most_frames[4] = {75, 30, 26, 22};
   bool all_cross = true, all_settle = true, all_survive = true, thick_is_slower = true;
   for (uint32_t pull = 0; pull < 4; pull++) {
     int crossed[2] = {};

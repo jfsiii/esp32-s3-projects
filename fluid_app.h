@@ -19,7 +19,7 @@
 #endif
 
 #ifndef FLUID_PULL
-#define FLUID_PULL 2  // how gravity feels at the start
+#define FLUID_PULL 3  // how strong gravity is at the start
 #endif
 
 #ifdef USE_ESP32
@@ -269,6 +269,12 @@ class FluidApp {
       fluid::Surface::Extent area = wet;
       area.include(was_wet_[band / STACK].from, was_wet_[band / STACK].to);
       was_wet_[band / STACK] = wet;
+#ifdef FLUID_IN_BLOOD
+      // The dots that say how strong gravity is are painted every frame, wet or dry. The screen takes strips
+      // that start and end on an even pixel, and skews the others.
+      if (band * fluid::Painter::BAND <= DOT_Y + DOT && (last + 1) * fluid::Painter::BAND > DOT_Y - DOT)
+        area.include((fluid::SCREEN / 2 - 2 * DOT_APART - DOT) & ~3, (fluid::SCREEN / 2 + 2 * DOT_APART + DOT + 3) & ~3);
+#endif
       if (area.to <= area.from)
         continue;
       int round_left = fluid::SCREEN, round_right = 0;
@@ -372,6 +378,25 @@ class FluidApp {
   void paint(const Job &job, fluid::Painter &painter, uint16_t *pixels) {
     for (int i = job.first; i <= job.last; i++)
       painter.paint(surface_, shine_, i, job.left, job.width, pixels + (i - job.first) * fluid::Painter::BAND * job.width);
+#ifdef FLUID_IN_BLOOD
+    dots(job, pixels);
+#endif
+  }
+
+  // As many white dots near the top as the liquid jumps for this pull, to tell which is on while playing.
+  static constexpr int DOT = 8, DOT_APART = 26, DOT_Y = 40;
+  void dots(const Job &job, uint16_t *pixels) const {
+    const int top = job.top(), count = pull_ + 1;
+    const int from = std::max(top, DOT_Y - DOT), to = std::min(top + job.rows() - 1, DOT_Y + DOT);
+    for (int dot = 0; dot < count; dot++) {
+      const int middle = fluid::SCREEN / 2 + (2 * dot - (count - 1)) * DOT_APART / 2;
+      for (int y = from; y <= to; y++)
+        for (int x = std::max(job.left, middle - DOT); x <= std::min(job.left + job.width - 1, middle + DOT); x++) {
+          const int far = (x - middle) * (x - middle) + (y - DOT_Y) * (y - DOT_Y);
+          if (far <= DOT * DOT)  // a dark rim keeps it apart from bright liquid
+            pixels[(y - top) * job.width + x - job.left] = far <= (DOT - 2) * (DOT - 2) ? 0xFFFF : 0;
+        }
+    }
   }
 
   fluid::Dish dish_;

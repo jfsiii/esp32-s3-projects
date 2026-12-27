@@ -30,7 +30,7 @@ struct Cycles {
 };
 
 template<typename Dish, typename World, typename Surface, typename Shine, typename Painter, typename Spot>
-void run(const char *version) {
+void run(const char *version, uint32_t pull = 0) {
   auto *dish = make<Dish>();
   auto *surface = make<Surface>();
   auto *shine = make<Shine>();
@@ -42,6 +42,7 @@ void run(const char *version) {
     World world;
     world.tilt_y = scene[0] == 'f' ? 0 : 1;
     world.loudness = scene[0] == 's' ? 1 : 0;
+    world.pull = pull;
     dish->pour();
     Cycles color{"color"}, step{"step"}, lay{"lay"}, smooth{"smooth"}, paint{"paint"};
     color.time([&] { shine->mercury(); });
@@ -83,6 +84,10 @@ inline void start() {
     for (int round = 0; round < 2; round++) {
       run<in_cpp::Dish, in_cpp::World, in_cpp::Surface, in_cpp::Shine, in_cpp::Painter, in_cpp::Spot>("C++");
       run<fluid::Dish, fluid::World, fluid::Surface, fluid::Shine, fluid::Painter, fluid::Spot>("Blood");
+    }
+    for (uint32_t pull = 1; pull <= 3; pull++) {
+      static const char *const names[] = {"", "pull-1", "pull-2", "pull-3"};
+      run<fluid::Dish, fluid::World, fluid::Surface, fluid::Shine, fluid::Painter, fluid::Spot>(names[pull], pull);
     }
     printf("BENCH stack left %d bytes\nBENCH done\n", (int) uxTaskGetStackHighWaterMark(nullptr));
     vTaskDelete(nullptr);

@@ -1,11 +1,14 @@
 # The liquid's behavior, shared by the board and the desktop preview.
 substitutions:
   liquid: fluid.h   # packages/in_blood.yaml has the other one
+  pull: "2"         # how gravity feels at the start, 0 to 3; liquid/dish.blood says what they are
 
 esphome:
   includes:
     - ${liquid}
     - fluid_app.h
+  build_flags:
+    - -DFLUID_PULL=${pull}
   on_boot:
     - priority: 200
       then:

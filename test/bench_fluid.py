@@ -22,7 +22,7 @@ board = serial.Serial(PORT, 115200, timeout=0.2)
 board.dtr, board.rts = False, True
 time.sleep(0.15)
 board.rts = False
-text, end = "", time.time() + 45
+text, end = "", time.time() + 90
 while time.time() < end and "BENCH done" not in text:
     try:
         text += board.read(4096).decode(errors="replace")
@@ -44,4 +44,4 @@ for (scene, stage), found in times.items():
     cpp, blood = min(found["C++"]), min(found["Blood"])
     spread = max(max(v) / min(v) - 1 for v in found.values())
     print(f"{scene:8}{stage:8}{cpp:9.2f}{blood:10.2f}{100 * (blood / cpp - 1):+7.0f}%   runs within {100 * spread:.0f}%")
-print("\n".join(re.findall(r"BENCH (.*sum.*|stack.*)", text)[-7:]))
+print("\n".join(line for line in re.findall(r"BENCH (.*sum.*|stack.*)", text) if not line.startswith(("C++", "Blood"))))

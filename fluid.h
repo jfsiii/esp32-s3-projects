@@ -55,6 +55,7 @@ struct World {
   float finger_x = 0, finger_y = 0;
   bool touched = false;
   float loudness = 0;            // 0 quiet, 1 shouting
+  uint32_t liquid = 0, pull = 0;  // only the Blood liquid has more than one
 };
 
 class Dish {

@@ -40,17 +40,26 @@ static Summary run(Dish &dish, const World &world, int steps) {
     dish.step(world);
   return look(dish);
 }
-static World tilted(float x, float y) {
+// Which liquid and which gravity the checks below are run with. The C++ liquid has only the first of each.
+static uint32_t liquid_now = 0, pull_now = 0;
+static World still() {
   World world;
+  world.liquid = liquid_now;
+  world.pull = pull_now;
+  return world;
+}
+static World tilted(float x, float y) {
+  World world = still();
   world.tilt_x = x;
   world.tilt_y = y;
   return world;
 }
 
-int main() {
-  static Dish dish;
+// How it answers to tilt, touch, sound and turning. Leaves `dish` as a pool at the bottom.
+static void behaves(Dish &dish) {
+  dish = Dish();
   dish.pour();
-  Summary flat = run(dish, {}, 600);
+  Summary flat = run(dish, still(), 600);
   check("lying flat, it stays near the middle", hypotf(flat.x - CENTER, flat.y - CENTER) < 90);
   check("and keeps moving gently", flat.speed > 0.1f && flat.speed < 2.5f);
 
@@ -65,16 +74,19 @@ int main() {
   Summary pool = run(dish, tilted(0, 1), 400);
   check("a pool settles", pool.speed < 0.4f);
 
-  static Dish poked = dish;
+  static Dish poked;
+  poked = dish;
   World finger = tilted(0, 1);
   finger.touched = true;
   finger.finger_x = CENTER;
   finger.finger_y = 330;
-  check("a tap splashes", run(poked, finger, 4).speed > 3 * pool.speed);
+  const float tapped = run(poked, finger, 4).speed;
+  check("a tap splashes", tapped > 3 * pool.speed);
 
   static Dish stirred;
+  stirred = Dish();
   stirred.pour();
-  World stir;
+  World stir = still();
   stir.touched = true;
   stir.finger_y = CENTER;
   stir.finger_x = 120;
@@ -86,7 +98,8 @@ int main() {
   }
   check("a drag pulls it along", look(stirred).x > before + 8);
 
-  static Dish shouted = dish;
+  static Dish shouted;
+  shouted = dish;
   World loud = tilted(0, 1);
   loud.loudness = 0.9f;
   Summary crown = run(shouted, loud, 60);
@@ -94,12 +107,31 @@ int main() {
   check("and silence lets it settle", run(shouted, tilted(0, 1), 700).speed < 0.4f);
 
   static Dish spun;
+  spun = Dish();
   spun.pour();
-  run(spun, {}, 60);
+  run(spun, still(), 60);
   before = look(spun).turning;
-  World turn;
+  World turn = still();
   turn.spin = 6;
-  check("turning the dish clockwise leaves the liquid behind", run(spun, turn, 1).turning < before - 20);
+  const float turned = run(spun, turn, 1).turning;
+  check("turning the dish clockwise leaves the liquid behind", turned < before - 20);
+  printf("     flat speed %.2f, pool speed %.2f, tap speed %.2f, shout lifts %.0f px, turning %.0f\n", flat.speed,
+         pool.speed, tapped, pool.y - crown.y, turned - before);
+}
+
+int main() {
+  static Dish dish;
+  behaves(dish);
+#ifdef FLUID_IN_BLOOD
+  // The board starts at pull 2, and the button gives the rest.
+  for (pull_now = 1; pull_now < 4; pull_now++)
+    for (liquid_now = 0; liquid_now < 2; liquid_now++) {
+      static Dish other;
+      printf("pull %u, %s:\n", (unsigned) pull_now, liquid_now ? "blood" : "mercury");
+      behaves(other);
+    }
+  liquid_now = pull_now = 0;
+#endif
 
   static Dish confused = dish;
   World nonsense = tilted(NAN, INFINITY);
@@ -121,6 +153,53 @@ int main() {
   }
   check("rough handling doesn't break it", survives);
 
+#ifdef FLUID_IN_BLOOD
+  // Every way gravity can feel, with both liquids. The rows are the most frames to cross the dish at 1 g.
+  static const int most_frames[4] = {75, 50, 26, 20};
+  bool all_cross = true, all_settle = true, all_survive = true, thick_is_slower = true;
+  for (uint32_t pull = 0; pull < 4; pull++) {
+    int crossed[2] = {};
+    for (uint32_t liquid = 0; liquid < 2; liquid++) {
+      static Dish other;
+      other = Dish();
+      other.pour();
+      World down = tilted(0, 1), up = tilted(0, -1);
+      down.pull = up.pull = pull;
+      down.liquid = up.liquid = liquid;
+      run(other, up, 400);
+      const float top = look(other).y;
+      const float bottom = 2 * CENTER - top;
+      int frames = 0;
+      while (frames < 400 && look(other).y < top + 0.9f * (bottom - top)) {
+        other.step(down);
+        frames++;
+      }
+      crossed[liquid] = frames;
+      all_cross = all_cross && frames <= most_frames[pull] * (liquid == 1 && pull > 0 ? 1.4f : 1.0f);
+      all_settle = all_settle && run(other, down, 600).speed < 0.4f;
+      World wild = rough;
+      wild.pull = pull;
+      wild.liquid = liquid;
+      for (int i = 0; i < 900; i++) {
+        wild.tilt_x = 4 * sinf(i * 0.7f);
+        wild.spin = 15 * sinf(i * 0.5f);
+        wild.touched = i % 3 != 0;
+        wild.finger_x = 466 * (0.5f + 0.5f * sinf(i * 1.3f));
+        wild.finger_y = 466 * (0.5f + 0.5f * sinf(i * 0.9f));
+        other.step(wild);
+        Summary s = look(other);
+        all_survive = all_survive && s.finite && s.farthest <= DISH + 0.1f;
+      }
+    }
+    printf("     pull %u: mercury crosses in %d frames, blood in %d\n", (unsigned) pull, crossed[0], crossed[1]);
+    thick_is_slower = thick_is_slower && (pull == 0 ? crossed[1] == crossed[0] : crossed[1] > crossed[0]);
+  }
+  check("each pull crosses the dish in time", all_cross);
+  check("and its pool settles", all_settle);
+  check("and it survives rough handling", all_survive);
+  check("blood is slower than mercury, except as it first was", thick_is_slower);
+#endif
+
   // Painting only the wet part has to give the same picture as painting everything.
   static Surface surface;
   static Shine shine;
@@ -128,6 +207,12 @@ int main() {
   static Spot spots[COUNT];
   static uint16_t some[SCREEN * Painter::BAND], all[SCREEN * Painter::BAND];
   shine.mercury();
+  static Dish shouted;
+  shouted = dish;
+  World loud = tilted(0, 1);
+  loud.loudness = 0.9f;
+  run(shouted, loud, 60);
+  run(shouted, tilted(0, 1), 700);
   bool same = true;
   long painted = 0, wet_pixels = 0;
   for (int frame = 0; frame < 60; frame++) {

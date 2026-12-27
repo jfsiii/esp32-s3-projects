@@ -73,8 +73,15 @@ binary_sensor:
       inverted: true
       mode: INPUT_PULLUP
       ignore_strapping_warning: true
-    on_press:
-      - lambda: app_fluid.next_liquid();
+    on_click:   # a press changes the liquid, and holding it changes how gravity feels
+      - min_length: 20ms
+        max_length: 500ms
+        then:
+          - lambda: app_fluid.next_liquid();
+      - min_length: 501ms
+        max_length: 10s
+        then:
+          - lambda: app_fluid.next_pull();
 
 interval:
   - interval: 1ms

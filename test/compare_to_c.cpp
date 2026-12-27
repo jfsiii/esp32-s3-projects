@@ -46,7 +46,8 @@ int main() {
     const float t = step / 60.0f;
     const float x = 233 + 150 * sinf(t * 2.1f), y = 233 + 150 * cosf(t * 1.7f);
     const liquid_World world{step < 300 ? 0 : sinf(t * 0.9f), step < 300 ? 0 : cosf(t * 0.7f),
-                             step % 500 > 400 ? 6.0f : 0, x, y, step % 300 > 200, step % 700 > 600 ? 0.8f : 0};
+                             step % 500 > 400 ? 6.0f : 0, x, y, step % 300 > 200, step % 700 > 600 ? 0.8f : 0,
+                             (uint32_t) step / 250 % 2, (uint32_t) step / 500 % 4};  // every pull with both liquids
     liquid_step(&dish.blood, &world), in_c_step(&dish.c, &world);
     if (step % 97 == 0)
       liquid_splash(&dish.blood, x, y, 6), in_c_splash(&dish.c, x, y, 6);

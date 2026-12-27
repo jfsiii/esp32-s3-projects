@@ -9,7 +9,17 @@ A round dish of liquid metal. It doesn't use Wi-Fi or Home Assistant, so it can 
 - **Tilt** it and the liquid runs downhill. **Turn** it and the liquid lags behind.
 - **Tap** to splash, **drag** to stir, **hold still** to draw it in.
 - **Shout or clap** and it jumps. Sound only sets a loudness on the board; nothing is recorded or sent.
-- The **BOOT button** switches between metal and blood.
+- Press the **BOOT button** to switch between mercury and blood. In the Blood version (`fluid_blood.yaml`) they are two liquids: mercury is thin and springs off the wall, blood is thick and drags along it. In the C++ version only the colors change.
+- **Hold** the BOOT button for half a second to change how gravity feels (Blood version only). The liquid jumps 1 to 4 times to say which one is on:
+
+  | Jumps | 1 g carries the pool across in | Steps a frame | Frames/s lying flat, upright |
+  |---|---|---|---|
+  | 1 | 1.00 s, as it first was; both liquids alike | 1 | 60 flat |
+  | 2 | 0.60 s | 1 | not measured; costs the same as 1 |
+  | 3 | 0.27 s; it starts here | 2 | 54, 60 |
+  | 4 | 0.18 s | 3 | 46, 48, and the liquid runs 20% slow upright |
+
+  `feel_of` in `liquid/dish.blood` has the numbers. `-s pull N` (0 to 3) on the `esphome` command line sets where it starts.
 
 `fluid.h` is the liquid and the drawing, `fluid_app.h` runs them on the chip's two cores. The particle forces come from the fluid on [Blood](https://github.com/anomalyco/blood)'s website (MIT). Every 10 seconds the log reports the frame rate, tilt and sound level.
 

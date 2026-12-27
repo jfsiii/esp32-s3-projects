@@ -18,6 +18,10 @@
 #include <freertos/task.h>
 #endif
 
+#ifndef FLUID_PULL
+#define FLUID_PULL 2  // how gravity feels at the start
+#endif
+
 #ifdef USE_ESP32
 // Sends strips of pixels in the background, so the next one can be painted meanwhile. ESPHome's own driver waits.
 // It shares the bus that ESPHome set up, after ESPHome has started the screen.
@@ -184,6 +188,16 @@ class FluidApp {
       shine_.mercury();
   }
 
+  // The next way gravity feels; liquid/dish.blood has what they are. It jumps once for each, so 1 to 4 times.
+  void next_pull() {
+#ifdef FLUID_IN_BLOOD  // the C++ liquid has only the first
+    pull_ = (pull_ + 1) % PULLS;
+    jumps_ = pull_ + 1;
+    jump_frame_ = 0;
+    ESP_LOGI("fluid", "pull %u", (unsigned) pull_);
+#endif
+  }
+
   void draw(esphome::display::Display &screen) {
 #ifdef USE_ESP32
     if (!wired_) {
@@ -201,6 +215,16 @@ class FluidApp {
       world = rehearsal_;
     else
       world.loudness = ear.loudness() > heard_ ? ear.loudness() : heard_;
+    world.liquid = bloody_;
+    world.pull = pull_;
+    if (jumps_ > 0) {
+      if (jump_frame_ < JUMP_FRAMES / 4)
+        world.loudness = 0.8f;
+      if (++jump_frame_ == JUMP_FRAMES) {
+        jump_frame_ = 0;
+        jumps_--;
+      }
+    }
     if (start_report_.exchange(false))
       clear_report();
     if (ask_report_.exchange(false))
@@ -360,6 +384,8 @@ class FluidApp {
   fluid::Surface::Extent was_wet_[STRIP_COUNT];
   uint16_t *pixels_ = nullptr;
   bool bloody_ = false;
+  static constexpr uint32_t PULLS = 4, JUMP_FRAMES = 24;
+  uint32_t pull_ = FLUID_PULL, jumps_ = 0, jump_frame_ = 0;
   float heard_ = 0;
   int64_t last_us_ = 0, reported_us_ = 0;
   int64_t lay_us_ = 0, smooth_us_ = 0, paint_us_ = 0, send_us_ = 0;

@@ -26,7 +26,10 @@ struct World {
   float finger_x = 0, finger_y = 0;
   bool touched = false;
   float loudness = 0;
+  uint32_t liquid = 0, pull = 0;  // liquid/dish.blood has what the numbers mean
 };
+
+using Feel = liquid_Feel;
 
 class Dish : public liquid_Dish {
  public:
@@ -34,8 +37,13 @@ class Dish : public liquid_Dish {
   void pour() { liquid_pour(this); }
   void step(const World &world) {
     const liquid_World same{world.tilt_x,   world.tilt_y,  world.spin,    world.finger_x,
-                            world.finger_y, world.touched, world.loudness};
+                            world.finger_y, world.touched, world.loudness, world.liquid, world.pull};
     liquid_step(this, &same);
+  }
+  void step_as(const World &world, const Feel &feel) {
+    const liquid_World same{world.tilt_x,   world.tilt_y,  world.spin,    world.finger_x,
+                            world.finger_y, world.touched, world.loudness, world.liquid, world.pull};
+    liquid_step_as(this, &same, &feel);
   }
   void copy_spots(Spot *spots) const { liquid_spots(this, spots, COUNT); }
   void splash(float x, float y, float force) { liquid_splash(this, x, y, force); }

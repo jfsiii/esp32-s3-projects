@@ -1,0 +1,208 @@
+/// Turns the particles into a glossy surface, on a grid of 4 pixel cells. Whole numbers, because two grids of floats
+/// would leave the chip too little fast memory.
+namespace liquid
+
+pub const CELL: i32 = 4
+/// Cells per side.
+pub const GRID: u64 = 119
+const LAST: i32 = 118
+/// What 1.0 is stored as.
+pub const MASS: u32 = 2048
+/// How far the two blurs reach: 2 cells and 3 cells.
+const SPREAD: u64 = 5
+
+/// A run of columns that can hold liquid, both ends included. Empty when `to` is below 0.
+@derive(Copy)
+@repr(C)
+pub struct Extent { from: i16, to: i16 }
+
+const DRY: Extent = Extent { from: 32767, to: -1 }
+
+fn Extent.include(mut e: Extent, from: i16, to: i16) {
+    if from < e.from { e.from = from }
+    if to > e.to { e.to = to }
+}
+
+/// The extent and `SPREAD` more on both sides.
+@overflow(wrap)
+fn Extent.wider(e: Extent) -> Extent {
+    if e.to < 0 { return DRY }
+    Extent { from: std.num.max(e.from - 5, 0), to: std.num.min(e.to + 5, 118) }
+}
+
+@repr(C)
+pub struct Surface {
+    /// How much liquid is here.
+    mass: [u16; 14161]
+    /// A domed surface over it.
+    height: [u16; 14161]
+    wet: [Extent; 119]
+    was_wet: [Extent; 119]
+    /// The last seven rows of the blur, and the sums over five and seven rows.
+    recent: [u32; 833]
+    five: [u32; 119]
+    seven: [u32; 119]
+}
+
+@export("liquid_dry")
+pub fn dry(mut surface: Surface) {
+    for v in mut surface.mass { v = 0 }
+    for v in mut surface.height { v = 0 }
+    for e in mut surface.wet { e = DRY }
+    for e in mut surface.was_wet { e = DRY }
+}
+
+/// Drops each particle on the four nearest cells and blurs the lot, which costs the same however many particles
+/// overlap. The blur's size suits 512 particles.
+@export("liquid_lay")
+@overflow(wrap)
+pub fn lay(mut surface: Surface, spots: [Spot]) {
+    for v in mut surface.mass { v = 0 }
+    for j in 0..119u32 { surface.was_wet[j.to_u64()] = surface.wet[j.to_u64()] }
+    let dropped = [DRY; 119]
+    for spot in spots {
+        let x = (spot.x * 4.0).to_i32() + 16
+        let y = (spot.y * 4.0).to_i32() + 16
+        let i = std.num.clamp(x >> 4, 0, LAST - 1).to_u32()
+        let j = std.num.clamp(y >> 4, 0, LAST - 1).to_u32()
+        let right = (x & 15).to_u32()
+        let down = (y & 15).to_u32()
+        drop_on(mut surface.mass[(j * 119 + i).to_u64()..], right, down)
+        dropped[j.to_u64()].include(i.to_i16(), i.to_i16() + 1)
+        dropped[j.to_u64() + 1].include(i.to_i16(), i.to_i16() + 1)
+    }
+    let all = DRY
+    for j in 0..GRID {
+        let near = DRY
+        for k in (if j > SPREAD { j - SPREAD } else { 0u64 })..std.num.min(GRID, j + SPREAD + 1) {
+            near.include(dropped[k].from, dropped[k].to)
+        }
+        let wet = near.wider()
+        surface.wet[j] = wet
+        if wet.to < 0 { continue }
+        all.include(wet.from, wet.to)
+        let own = dropped[j].wider()
+        if own.to >= 0 { blur_row(mut surface.mass[j * GRID..(j + 1) * GRID], own) }
+    }
+    if all.to >= 0 { blur_columns(mut surface, all) }
+}
+
+@inline(always)
+@overflow(wrap)
+fn drop_on(mut cells: [u16], right: u32, down: u32) {
+    if cells.len() < 121 { return }
+    cells[0] += ((16 - right) * (16 - down)).to_u16()
+    cells[1] += (right * (16 - down)).to_u16()
+    cells[119] += ((16 - right) * down).to_u16()
+    cells[120] += (right * down).to_u16()
+}
+
+/// Averages over 5 cells and then over 7, with running sums. Two boxes in a row make a smooth bump.
+@overflow(wrap)
+fn blur_row(mut row: [u16], wet: Extent) {
+    // Eight empty cells on both sides save a test for the edges.
+    let before = [0u32; 136]
+    let once = [0u32; 136]
+    let from = wet.from.to_u32() & 127
+    let to = wet.to.to_u32() & 127
+    for i in from..to + 1 { before[(i + 8).to_u64()] = row[i.to_u64()].to_u32() }
+    let five = 0u32
+    let seven = 0u32
+    // `once` at i needs `before` up to i + 2, and the result at i needs `once` up to i + 3.
+    for i in (from + 5)..std.num.min(to + 12, 134) {
+        five += before[(i + 2).to_u64()] - before[(i - 3).to_u64()]
+        once[i.to_u64()] = five
+    }
+    for i in (from + 5)..(from + 11) { seven += once[i.to_u64()] }
+    for i in from..to + 1 {
+        seven += once[(i + 11).to_u64()]
+        row[i.to_u64()] = std.num.min(seven >> 1, 65535).to_u16()
+        seven -= once[(i + 5).to_u64()]
+    }
+}
+
+/// The same downward for every column at once. By the time a row is written, its old value is no longer needed.
+@overflow(wrap)
+fn blur_columns(mut surface: Surface, wet: Extent) {
+    for v in mut surface.recent { v = 0 }
+    for v in mut surface.five { v = 0 }
+    for v in mut surface.seven { v = 0 }
+    let slot = 0u64
+    for j in 0..(GRID + SPREAD) {
+        let recent = slot * GRID
+        slot = if slot == 6 { 0u64 } else { slot + 1 }
+        if j < SPREAD {
+            blur_line(mut surface.mass[j * GRID..(j + 1) * GRID], mut surface.recent[recent..recent + GRID],
+                mut surface.five, mut surface.seven, wet, true, false)
+        } else if j < GRID {
+            blur_line(mut surface.mass[(j - SPREAD) * GRID..(j + 1) * GRID], mut surface.recent[recent..recent + GRID],
+                mut surface.five, mut surface.seven, wet, true, true)
+        } else {
+            blur_line(mut surface.mass[(j - SPREAD) * GRID..(j - SPREAD + 1) * GRID],
+                mut surface.recent[recent..recent + GRID], mut surface.five, mut surface.seven, wet, false, true)
+        }
+    }
+}
+
+/// `rows` starts with the row to write, if there is one, and ends with the row to read, if there is one.
+@inline(always)
+@overflow(wrap)
+fn blur_line(mut rows: [u16], mut recent: [u32], mut five: [u32; 119], mut seven: [u32; 119], wet: Extent,
+    reads: bool, writes: bool) {
+    // 5 * 5 * 7 * 7 / 2 * 256 for one particle, scaled to what (1 - r^2)^3 * MASS adds up to over 7.3 cells.
+    let scale = 8954u32
+    let newest = if reads && writes { SPREAD * GRID } else { 0u64 }
+    for at in wet.from.to_u32()..std.num.min(wet.to.to_u32() + 1, 119) {
+        let i = at.to_u64()
+        let sum = five[i] + (if reads { rows[newest + i].to_u32() } else { 0u32 })
+        five[i] = sum - (if writes { rows[i].to_u32() } else { 0u32 })
+        let total = seven[i] + sum - recent[i]
+        seven[i] = total
+        recent[i] = sum
+        if writes { rows[i] = std.num.min(((total >> 4) * scale) >> 10, 65535).to_u16() }
+    }
+}
+
+/// Each cell heads for the average of its neighbours plus a lift, so the surface curves up from the edge and levels
+/// off inside. It starts from the last frame, so a few passes are enough.
+@export("liquid_smooth")
+@overflow(wrap)
+pub fn smooth(mut surface: Surface, passes: u32) {
+    for _ in 0..passes {
+        for j in 1..(GRID - 1) {
+            // What was wet a moment ago needs clearing.
+            let run = surface.wet[j]
+            run.include(surface.was_wet[j].from, surface.was_wet[j].to)
+            if run.to < 0 { continue }
+            smooth_row(mut surface.height[(j - 1) * GRID..(j + 2) * GRID], surface.mass[j * GRID..(j + 1) * GRID], run)
+        }
+    }
+}
+
+/// `rows` is the row to smooth, between the ones above and below.
+@inline(always)
+@overflow(wrap)
+fn smooth_row(mut rows: [u16], mass: [u16], run: Extent) {
+    let keep = 62586u32            // 0.955, of 65536
+    let lift = 258u32              // 0.045 * 0.35, of 16384
+    let lift_per_mass = 5662u32    // 0.045 * 0.24, of 16384 / 2048 * 65536
+    let dry = 307i32               // 0.15, of 2048
+    let from = std.num.max(run.from, 1).to_u32()
+    let end = std.num.min(run.to, 117).to_u32() + 1
+    if from >= end || end > 118 || rows.len() < 3 * GRID || mass.len() < GRID { return }
+    let left = rows[GRID + from.to_u64() - 1].to_u32()
+    for at in from..end {
+        let i = at.to_u64()
+        let m = mass[i].to_u32()
+        let depth = m.to_i32() - dry
+        let next = 0u32
+        if depth > 0 {
+            let average = (left + rows[GRID + i + 1].to_u32() + rows[i].to_u32() + rows[2 * GRID + i].to_u32()) >> 2
+            next = ((average * keep) >> 16) + lift + ((std.num.min(m, 12288) * lift_per_mass) >> 16)
+            let part = 1126u32 + (depth.to_u32() >> 1)   // eases in from the edge
+            if part < MASS { next = (next * part) >> 11 }
+        }
+        rows[GRID + i] = next.to_u16()
+        left = next & 65535
+    }
+}

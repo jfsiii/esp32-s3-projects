@@ -1,0 +1,82 @@
+/// Colors by which way the surface faces: a picture of a shiny ball, looked up by its slope.
+namespace liquid
+
+/// 64 by 64 colors, RGB565 with the high byte first as the screen wants it.
+@repr(C)
+pub struct Shine { colors: [u16; 4096] }
+
+@derive(Copy)
+struct Light { r: f32, g: f32, b: f32 }
+
+fn level(v: f32, most: f32) -> u32 { (between(v, 0.0, 1.0) * most + 0.5).to_u32() }
+
+fn Light.pack(light: Light) -> u16 {
+    let color = level(light.r, 31.0) << 11 | level(light.g, 63.0) << 5 | level(light.b, 31.0)
+    (color >> 8 | (color & 255) << 8).to_u16()
+}
+
+@export("liquid_mercury")
+pub fn mercury(mut shine: Shine) {
+    fill(mut shine) { nx, ny, nz =>
+        // A bright sky over a dark floor, with a hard horizon, is what makes it read as metal.
+        let up = -ny * 0.85 - nx * 0.35
+        let sky = ease(0.0, 0.55, up)
+        let floor = ease(0.02, -0.55, up)
+        let window = ease(0.08, 0.20, up) * ease(0.42, 0.28, up)
+        let bounce = ease(0.70, 0.95, -up)
+        let light = 0.40f32 + 0.42f32 * sky - 0.30f32 * floor + 0.16f32 * window + 0.45f32 * bounce
+        light *= 0.45f32 + 0.55f32 * ease(0.10, 0.45, nz)
+        let spot = glint(nx, ny, nz, -0.42, -0.55, 60) + 0.35f32 * glint(nx, ny, nz, 0.45, 0.35, 24)
+        Light { r: light * 0.93 + spot, g: light * 0.98 + spot, b: light * 1.10 + spot }
+    }
+}
+
+/// Dark with bright glints, so its shape shows in light and shade and not only in red.
+@export("liquid_blood")
+pub fn blood(mut shine: Shine) {
+    fill(mut shine) { nx, ny, nz =>
+        let up = -ny * 0.85 - nx * 0.35
+        let light = (0.34f32 + 0.40f32 * ease(-0.3, 0.8, up)) * (0.45f32 + 0.55f32 * ease(0.10, 0.45, nz))
+        let spot = glint(nx, ny, nz, -0.42, -0.55, 46) + 0.30f32 * glint(nx, ny, nz, 0.45, 0.35, 18)
+        Light { r: light * 1.25 + spot, g: light * 0.10 + spot * 0.86, b: light * 0.12 + spot * 0.82 }
+    }
+}
+
+/// `to` may be below `from`, which std.f32.smoothstep doesn't say it takes.
+fn ease(from: f32, to: f32, v: f32) -> f32 {
+    let t = between((v - from) / (to - from), 0.0, 1.0)
+    t * t * (3.0f32 - 2.0 * t)
+}
+
+fn glint(nx: f32, ny: f32, nz: f32, lx: f32, ly: f32, hardness: u32) -> f32 {
+    let lz = std.f32.sqrt(1.0f32 - lx * lx - ly * ly)
+    power(larger(0.0, nx * lx + ny * ly + nz * lz), hardness)
+}
+
+/// std.f32.pow calculates in f64, which the chip has no instructions for: that took 0.24 s for one set of colors.
+fn power(base: f32, exponent: u32) -> f32 {
+    let result = 1.0f32
+    let square = base
+    let left = exponent
+    while left > 0 {
+        if left & 1 == 1 { result *= square }
+        square *= square
+        left >>= 1
+    }
+    result
+}
+
+fn fill(mut shine: Shine, shade: (f32, f32, f32) -> Light) {
+    for at in 0..4096u32 {
+        let nx = ((at & 63).to_f32() + 0.5) / 32.0 - 1.0
+        let ny = ((at >> 6).to_f32() + 0.5) / 32.0 - 1.0
+        let r2 = nx * nx + ny * ny
+        if r2 > 0.98 {
+            let shrink = std.f32.sqrt(0.98f32 / r2)
+            nx *= shrink
+            ny *= shrink
+        }
+        let nz = std.f32.sqrt(larger(0.0, 1.0f32 - nx * nx - ny * ny))
+        shine.colors[at.to_u64()] = shade(nx, ny, nz).pack()
+    }
+}

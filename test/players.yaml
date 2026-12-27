@@ -1,0 +1,11 @@
+# Sample players for the desktop preview.
+packages:
+  player_0: !include
+    file: ../packages/player.yaml
+    vars: { slot: 0, entity: media_player.living_room }
+  player_1: !include
+    file: ../packages/player.yaml
+    vars: { slot: 1, entity: media_player.kitchen }
+  volume_1: !include
+    file: ../packages/volume_buttons.yaml
+    vars: { slot: 1, entity: remote.kitchen }

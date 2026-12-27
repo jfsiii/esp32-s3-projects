@@ -1,0 +1,46 @@
+/// Turns microphone samples into a loudness from 0 to 1. It learns how loud the room is, so the microphone's gain
+/// doesn't matter.
+namespace liquid
+
+@repr(C)
+pub struct Ear {
+    /// The last step and the room, in dB.
+    level: f32
+    room: f32
+    loudness: f32
+    warm_up: u32
+}
+
+@export("liquid_listen")
+pub fn listen(mut ear: Ear) {
+    ear.level = 0.0
+    ear.room = -1000.0
+    ear.loudness = 0.0
+    ear.warm_up = 30
+}
+
+@export("liquid_hear")
+@overflow(wrap)
+pub fn hear(mut ear: Ear, samples: [i16]) {
+    if samples.len() == 0 { return }
+    let sum = 0.0f32
+    let squares = 0.0f32
+    for sample in samples {
+        let s = sample.to_i32().to_f32()
+        sum += s
+        squares += s * s
+    }
+    let count = samples.len().to_u32().to_f32()
+    let mean = sum / count
+    let power = squares / count - mean * mean
+    if power < 0.5 { return }   // the microphone starts with silence, then a thump
+    if ear.warm_up > 0 {
+        ear.warm_up -= 1
+        return
+    }
+    let level = 10.0f32 * std.f32.log10(power)   // dB over one step
+    ear.level = level
+    if ear.room < -100.0 { ear.room = level }
+    ear.room += (level - ear.room) * (if level < ear.room { 0.05f32 } else { 0.003f32 })
+    ear.loudness = between((level - ear.room - 11.0) / 26.0, 0.0, 1.0)
+}

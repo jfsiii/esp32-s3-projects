@@ -1,0 +1,11 @@
+# The liquid with a profiler: plays three scenes and prints where the time went. Read it with test/profile.py.
+packages:
+  fluid: !include fluid.yaml
+
+esphome:
+  includes:
+    - fluid_profile.h
+  on_boot:
+    - priority: -200
+      then:
+        - lambda: profile::run();

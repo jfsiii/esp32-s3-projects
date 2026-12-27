@@ -1,0 +1,52 @@
+# The same screen drawn on a Mac, for test/test_remote.py. Never goes on the board.
+substitutions:
+  screen_off_after: 3s
+  cover_search: http://127.0.0.1:16080/search   # test/covers.py
+
+packages:
+  ui: !include packages/ui.yaml
+  players: !include test/players.yaml
+
+esphome:
+  name: amoled-remote-preview
+  includes:
+    - preview_touch.h
+  on_boot:   # a list, so it adds to the players' own startup steps
+    - priority: -100
+      then:
+        - lambda: install_finger();
+
+host:
+
+logger:
+  level: INFO
+
+api:
+  port: 16053
+  actions:
+    - action: finger
+      variables: { x: int, y: int, down: bool }
+      then:
+        - lambda: "finger = {x, y, down};"
+    - action: snap
+      variables: { filename: string }
+      then:
+        - snapshot.take:
+            id: screen
+            filename: !lambda return filename;
+    - action: select_slot
+      variables: { slot: int }
+      then:
+        - lambda: id(selected) = slot;
+        - script.execute: refresh
+
+display:
+  - platform: sdl
+    id: screen
+    headless: true
+    dimensions: { width: 466, height: 466 }
+    auto_clear_enabled: false
+    update_interval: never
+
+lvgl:
+  displays: screen

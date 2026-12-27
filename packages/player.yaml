@@ -1,0 +1,53 @@
+# Mirrors one Home Assistant media player into players[slot].
+esphome:
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            static_assert(${slot} < PLAYER_COUNT, "Raise PLAYER_COUNT in remote.h");
+            players[${slot}].entity = "${entity}";
+
+text_sensor:
+  - platform: homeassistant
+    id: player_${slot}_state
+    entity_id: ${entity}
+    on_value:
+      - lambda: players[${slot}].state = x;
+      - script.execute: refresh
+  - platform: homeassistant
+    id: player_${slot}_name
+    entity_id: ${entity}
+    attribute: friendly_name
+    on_value:
+      - lambda: players[${slot}].name = text_or_empty(x);
+      - script.execute: refresh
+  - platform: homeassistant
+    id: player_${slot}_title
+    entity_id: ${entity}
+    attribute: media_title
+    on_value:
+      - lambda: players[${slot}].title = text_or_empty(x);
+      - script.execute: refresh
+  - platform: homeassistant
+    id: player_${slot}_artist
+    entity_id: ${entity}
+    attribute: media_artist
+    on_value:
+      - lambda: players[${slot}].artist = text_or_empty(x);
+      - script.execute: refresh
+
+sensor:
+  - platform: homeassistant
+    id: player_${slot}_volume
+    entity_id: ${entity}
+    attribute: volume_level
+    on_value:
+      - lambda: players[${slot}].volume = x;
+      - script.execute: refresh
+  - platform: homeassistant
+    id: player_${slot}_features
+    entity_id: ${entity}
+    attribute: supported_features
+    on_value:
+      - lambda: "players[${slot}].features = std::isnan(x) ? 0 : (uint32_t) x;"
+      - script.execute: refresh

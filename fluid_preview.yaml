@@ -1,0 +1,54 @@
+# The liquid drawn on a Mac, for test/test_fluid.py. Never goes on the board.
+packages:
+  app: !include packages/fluid_app.yaml
+
+esphome:
+  name: amoled-fluid-preview
+
+host:
+
+logger:
+  level: INFO
+
+api:
+  port: 16055
+  actions:
+    - action: world
+      variables: { tilt_x: float, tilt_y: float, loudness: float }
+      then:
+        - lambda: |-
+            app_fluid.world.tilt_x = tilt_x;
+            app_fluid.world.tilt_y = tilt_y;
+            app_fluid.pretend_sound(loudness);
+    - action: finger
+      variables: { x: int, y: int, down: bool }
+      then:
+        - lambda: |-
+            app_fluid.world.finger_x = x;
+            app_fluid.world.finger_y = y;
+            app_fluid.world.touched = down;
+    - action: next_liquid
+      then:
+        - lambda: app_fluid.next_liquid();
+    - action: snap
+      variables: { filename: string }
+      then:
+        - snapshot.take:
+            id: screen
+            filename: !lambda return filename;
+
+display:
+  - platform: sdl
+    id: screen
+    headless: true
+    dimensions: { width: 466, height: 466 }
+    auto_clear_enabled: false
+    update_interval: never
+
+lvgl:
+  displays: screen
+
+interval:
+  - interval: 33ms
+    then:
+      - lambda: app_fluid.draw(*id(screen));

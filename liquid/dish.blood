@@ -1,0 +1,406 @@
+/// A liquid in a round dish: tilt it, poke it, shout at it. The caller owns all memory, and nothing here allocates.
+///
+/// The particle forces come from the fluid on Blood's website, site/airlock/ink.blood in
+/// https://github.com/anomalyco/blood. MIT License, Copyright (c) 2026 Anomaly. Permission is hereby granted, free of
+/// charge, to any person obtaining a copy of this software and associated documentation files, to deal in the Software
+/// without restriction, provided this notice is included in all copies or substantial portions. The Software is
+/// provided "as is", without warranty of any kind.
+namespace liquid
+
+pub const COUNT: u64 = 512
+/// For counting. The chip counts in 32 bits, and a loop over u64 costs it several more instructions each time round.
+const COUNT32: u32 = COUNT.to_u32()
+pub const CENTER: f32 = 233.0
+/// How far a particle's middle can get from the center.
+pub const DISH: f32 = 227.0
+
+/// One interaction radius: the square root of 330000 / COUNT, which keeps the amount of liquid the same.
+const REACH: f32 = 25.387621
+const PER_REACH: f32 = 0.039389277
+/// Cells per side, with an empty border. A cell is one interaction radius wide.
+const CELLS: u32 = 34
+const GRAVITY: f32 = 0.45
+const STEP: f32 = 0.016666668
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Particle {
+    x: f32, y: f32, vx: f32, vy: f32, ax: f32, ay: f32, pressure: f32, near: f32,
+}
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Spot { x: f32, y: f32 }
+
+/// What the world does to the dish. Screen directions: x to the right, y down.
+@derive(Copy, Default)
+@repr(C)
+pub struct World {
+    /// Gravity along the screen, in g.
+    tilt_x: f32, tilt_y: f32,
+    /// Clockwise turning of the dish, in radians per second.
+    spin: f32,
+    finger_x: f32, finger_y: f32,
+    touched: bool,
+    /// 0 quiet, 1 shouting.
+    loudness: f32,
+}
+
+@repr(C)
+pub struct Dish {
+    particles: [Particle; 512]
+    sorted: [Particle; 512]
+    /// Where each cell's particles start.
+    first: [u16; 1157]
+    next: [u16; 1157]
+    time: f32
+    spin: f32
+    was_touched: bool
+    finger_x: f32
+    finger_y: f32
+    move_x: f32
+    move_y: f32
+    held: f32
+    was_loud: f32
+}
+
+/// The chip has no quick square root. Two Newton steps leave an error below 0.001%.
+@inline(always)
+pub fn inverse_sqrt(value: f32) -> f32 {
+    let half = 0.5f32 * value
+    let guess = std.f32.from_bits((0x5f3759dfu32).wrapping_sub(std.f32.to_bits(value) >> 1u32))
+    guess *= 1.5f32 - half * guess * guess
+    guess * (1.5f32 - half * guess * guess)
+}
+
+/// std.f32.max also sorts out NaN and the sign of zero, which takes three times as long here.
+@inline(always)
+pub fn larger(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+@inline(always)
+pub fn between(v: f32, low: f32, high: f32) -> f32 {
+    if v < low { low } else if v > high { high } else { v }
+}
+
+/// Periodic sine approximation, from ink.blood.
+@inline(always)
+pub fn wave(angle: f32) -> f32 {
+    let turns = angle * 0.15915494 + 0.5
+    let part = turns - whole(turns) - 0.5
+    let y = part * (8.0f32 - 16.0 * std.f32.abs(part))
+    y * (0.775f32 + 0.225 * std.f32.abs(y))
+}
+
+/// Rounds down. std.f32.floor would call the C library.
+@inline(always)
+fn whole(v: f32) -> f32 {
+    let toward_zero = v.to_i32().to_f32()
+    if toward_zero > v { toward_zero - 1.0 } else { toward_zero }
+}
+
+@export("liquid_pour")
+pub fn pour(mut dish: Dish) {
+    for i in 0..COUNT {
+        let angle = i.to_u32().to_f32() * 2.3999632
+        let r = 150.0f32 * std.f32.sqrt((i.to_u32().to_f32() + 0.5) / 512.0)
+        dish.particles[i] = Particle {
+            x: CENTER + r * wave(angle), y: CENTER + r * wave(angle + 1.570796), ..Particle.default()
+        }
+    }
+    dish.time = 0.0
+    dish.spin = 0.0
+    dish.was_touched = false
+    dish.held = 0.0
+    dish.was_loud = 0.0
+}
+
+/// Moves everything on by 1/60 s.
+@export("liquid_step")
+pub fn step(mut dish: Dish, world: World) {
+    // A sensor that has nothing to say yet reports NaN, which would spread to every particle.
+    let known = World {
+        tilt_x: finite(world.tilt_x), tilt_y: finite(world.tilt_y), spin: finite(world.spin),
+        finger_x: finite(world.finger_x), finger_y: finite(world.finger_y), touched: world.touched,
+        loudness: finite(world.loudness),
+    }
+    sort_into_cells(mut dish)
+    push_neighbours(mut dish)
+    touch(mut dish, known)
+    flow(mut dish, known)
+    dish.time += STEP
+}
+
+fn finite(v: f32) -> f32 { if v - v == 0.0 { v } else { 0.0 } }
+
+@export("liquid_spots")
+pub fn copy_spots(dish: Dish, mut spots: [Spot]) {
+    if spots.len() != COUNT { return }
+    for n in 0..COUNT32 {
+        let i = n.to_u64()
+        spots[i] = Spot { x: dish.particles[i].x, y: dish.particles[i].y }
+    }
+}
+
+/// Throws nearby particles outward.
+@export("liquid_splash")
+pub fn splash_at(mut dish: Dish, x: f32, y: f32, force: f32) { splash(mut dish, x, y, force) }
+
+fn splash(mut dish: Dish, x: f32, y: f32, force: f32) {
+    for p in mut dish.particles {
+        let dx = p.x - x
+        let dy = p.y - y
+        let d2 = dx * dx + dy * dy
+        let near = larger(0.0, 1.0f32 - d2 * 0.000071428571)
+        let push = force * near * near * inverse_sqrt(d2 + 120.0)
+        p.vx += dx * push
+        p.vy += dy * push
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn cell(p: Particle) -> u64 {
+    let column = (p.x * PER_REACH).to_i32().to_u32()
+    let row = (p.y * PER_REACH).to_i32().to_u32()
+    (1 + column + CELLS * (1 + row)).to_u64()
+}
+
+/// Keeps each cell's particles together, so the neighbours of a particle are two short runs of the array.
+@overflow(wrap)
+///
+/// It goes by index because `for p in dish.particles` and `a = b` for whole arrays put a copy on the stack: 16 KB each
+/// time, where the board's task has 4 KB.
+fn sort_into_cells(mut dish: Dish) {
+    for count in mut dish.first { count = 0 }
+    for i in 0..COUNT32 { dish.first[cell(dish.particles[i.to_u64()]) + 1] += 1 }
+    let sum = 0u16
+    for n in 0..dish.first.len().to_u32() {
+        let i = n.to_u64()
+        sum += dish.first[i]
+        dish.first[i] = sum
+        dish.next[i] = sum
+    }
+    for n in 0..COUNT32 {
+        let i = n.to_u64()
+        let at = cell(dish.particles[i])
+        let slot = dish.next[at]
+        dish.sorted[slot.to_u64()] = dish.particles[i]
+        dish.next[at] = slot + 1
+    }
+    for i in 0..COUNT32 { dish.particles[i.to_u64()] = dish.sorted[i.to_u64()] }
+}
+
+/// Calls `visit` for each particle with where the runs of its neighbours are, so that each pair comes up once: the first
+/// starts right after it and ends at `right`, and the second is in the row below.
+@inline(always)
+@overflow(wrap)
+fn each_run(mut dish: Dish, visit: (mut Dish, u32, u32, u32, u32) -> ()) {
+    for row in 1..(CELLS - 1) {
+        for at in (row * CELLS + 1)..(row * CELLS + CELLS - 1) {
+            let start = dish.first[at.to_u64()].to_u32()
+            let end = dish.first[at.to_u64() + 1].to_u32()
+            if start == end { continue }
+            let right = dish.first[at.to_u64() + 2].to_u32()
+            let below = dish.first[(at + CELLS - 1).to_u64()].to_u32()
+            let below_end = dish.first[(at + CELLS + 2).to_u64()].to_u32()
+            for i in start..end { visit(mut dish, i, right, below, below_end) }
+        }
+    }
+}
+
+/// Double density relaxation, from ink.blood: negative pressure holds the surface together, and the shorter-range term
+/// keeps a squeezed sheet from collapsing to a point.
+fn push_neighbours(mut dish: Dish) {
+    for p in mut dish.particles {
+        p.pressure = 0.0
+        p.near = 0.0
+        p.ax = 0.0
+        p.ay = 0.0
+    }
+    each_run(mut dish) { d, i, right, below, below_end =>
+        crowd(mut d, i, i + 1, right)
+        crowd(mut d, i, below, below_end)
+    }
+    for p in mut dish.particles {
+        p.pressure = (p.pressure - 2.68) * 0.35
+        p.near *= 0.46
+    }
+    each_run(mut dish) { d, i, right, below, below_end =>
+        push(mut d, i, i + 1, right)
+        push(mut d, i, below, below_end)
+    }
+}
+
+/// Adds up how crowded particle `i` and those in the run are.
+@inline(always)
+@overflow(wrap)
+fn crowd(mut dish: Dish, i: u32, from: u32, to: u32) {
+    if from >= to { return }
+    let p = dish.particles[i.to_u64()]
+    for j in from..to {
+        let o = dish.particles[j.to_u64()]
+        let dx = p.x - o.x
+        let dy = p.y - o.y
+        let d2 = dx * dx + dy * dy
+        if d2 < REACH * REACH && d2 > 0.00001 {
+            let q = larger(0.0, 1.0f32 - d2 * inverse_sqrt(d2) * PER_REACH)
+            let q2 = q * q
+            p.pressure += q2
+            p.near += q2 * q
+            dish.particles[j.to_u64()].pressure = o.pressure + q2
+            dish.particles[j.to_u64()].near = o.near + q2 * q
+        }
+    }
+    dish.particles[i.to_u64()].pressure = p.pressure
+    dish.particles[i.to_u64()].near = p.near
+}
+
+@inline(always)
+@overflow(wrap)
+fn push(mut dish: Dish, i: u32, from: u32, to: u32) {
+    if from >= to { return }
+    let p = dish.particles[i.to_u64()]
+    for j in from..to {
+        let o = dish.particles[j.to_u64()]
+        let dx = p.x - o.x
+        let dy = p.y - o.y
+        let d2 = dx * dx + dy * dy
+        if d2 < REACH * REACH && d2 > 0.00001 {
+            let inverse = inverse_sqrt(d2)
+            let q = larger(0.0, 1.0f32 - d2 * inverse * PER_REACH)
+            let force = q * (p.pressure + o.pressure + q * (p.near + o.near)) * inverse
+            let mix = 0.16f32 * q * q
+            let fx = dx * force + (o.vx - p.vx) * mix
+            let fy = dy * force + (o.vy - p.vy) * mix
+            p.ax += fx
+            p.ay += fy
+            dish.particles[j.to_u64()].ax = o.ax - fx
+            dish.particles[j.to_u64()].ay = o.ay - fy
+        }
+    }
+    dish.particles[i.to_u64()].ax = p.ax
+    dish.particles[i.to_u64()].ay = p.ay
+}
+
+/// A tap splashes, a drag stirs, and a still finger draws the liquid in.
+fn touch(mut dish: Dish, world: World) {
+    dish.move_x = 0.0
+    dish.move_y = 0.0
+    if world.touched && !dish.was_touched {
+        splash(mut dish, world.finger_x, world.finger_y, 9.0)
+        dish.held = 0.0
+    } else if world.touched {
+        dish.move_x = between(world.finger_x - dish.finger_x, -40.0, 40.0)
+        dish.move_y = between(world.finger_y - dish.finger_y, -40.0, 40.0)
+        dish.held += STEP
+    }
+    dish.was_touched = world.touched
+    dish.finger_x = world.finger_x
+    dish.finger_y = world.finger_y
+}
+
+fn flow(mut dish: Dish, world: World) {
+    let middle_x = 0.0f32
+    let middle_y = 0.0f32
+    for i in 0..COUNT32 {
+        let p = dish.particles[i.to_u64()]
+        middle_x += p.x
+        middle_y += p.y
+    }
+    middle_x *= 0.001953125
+    middle_y *= 0.001953125
+
+    // Real gravity would need you to stand it up before much happened. This makes 15 degrees do 60% of the most.
+    let tilt2 = world.tilt_x * world.tilt_x + world.tilt_y * world.tilt_y
+    let strength = GRAVITY * inverse_sqrt(tilt2 + 0.12)
+    let gx = world.tilt_x * strength
+    let gy = world.tilt_y * strength
+    // Lying flat, slow tides keep it alive and a weak spring keeps it off the wall. Tilting drowns both.
+    let flat = larger(0.0, 1.0f32 - 40.0 * tilt2)
+    let touched = dish.was_touched
+    let pull = if dish.held > 0.35 && touched { 0.006f32 } else { 0.0f32 }
+    let finger_x = dish.finger_x
+    let finger_y = dish.finger_y
+    let move_x = dish.move_x
+    let move_y = dish.move_y
+    // The liquid lags behind when the dish turns under it.
+    let lag = (world.spin - dish.spin) * STEP
+    dish.spin = world.spin
+    // A sudden sound jolts it, and a lasting one raises a crown that slowly turns.
+    let jolt = larger(0.0, world.loudness - dish.was_loud - 0.12) * 9.0
+    dish.was_loud = larger(world.loudness, dish.was_loud * 0.93)
+    let crown = world.loudness * 0.62
+    let time = dish.time
+    let turn_x = wave(time * 1.9 + 1.570796)
+    let turn_y = wave(time * 1.9)
+
+    for p in mut dish.particles {
+        let x = p.x - CENTER
+        let y = p.y - CENTER
+        let ax = p.ax + gx
+        let ay = p.ay + gy
+        if flat > 0.0 {
+            let tide = wave(0.013f32 * y + time * 0.71 + x * 0.005)
+            let eddy = wave(0.015f32 * x - time * 0.93 + y * 0.007)
+            ax += flat * (0.030f32 * tide - 0.012f32 * eddy - x * 0.0008)
+            ay += flat * (0.030f32 * eddy - 0.012f32 * tide - y * 0.0008)
+        }
+
+        if world.loudness > 0.0 || jolt > 0.0 {
+            let ox = p.x - middle_x
+            let oy = p.y - middle_y
+            let inverse = inverse_sqrt(ox * ox + oy * oy + 400.0)
+            let ux = ox * inverse
+            let uy = oy * inverse
+            // Real and imaginary parts of (ux + i uy)^5 give five petals without an arctangent.
+            let c2 = ux * ux - uy * uy
+            let s2 = 2.0f32 * ux * uy
+            let c4 = c2 * c2 - s2 * s2
+            let s4 = 2.0f32 * c2 * s2
+            let petal = (c4 * ux - s4 * uy) * turn_x + (s4 * ux + c4 * uy) * turn_y
+            let kick = crown * (0.15f32 + petal) + jolt * (0.6f32 + 0.4f32 * petal)
+            // Standing up, it also has to beat gravity, which it does in columns.
+            let column = wave((x * world.tilt_y - y * world.tilt_x) * 0.045 + time * 2.6)
+            let rise = world.loudness * larger(0.0, 0.5f32 + 1.9f32 * column) + 2.0f32 * jolt
+            ax += ux * kick - gx * rise
+            ay += uy * kick - gy * rise
+        }
+
+        let vx = p.vx + ax - p.vx * 0.016 + lag * y
+        let vy = p.vy + ay - p.vy * 0.016 - lag * x
+        if touched {
+            let dx = finger_x - p.x
+            let dy = finger_y - p.y
+            let d2 = dx * dx + dy * dy
+            let near = larger(0.0, 1.0f32 - d2 * 0.00011111111)
+            let flick = near * near * 0.16
+            let draw = if pull > 0.0 { pull / (1.0f32 + d2 * 0.000083333333) } else { 0.0f32 }
+            vx += move_x * flick + dx * draw
+            vy += move_y * flick + dy * draw
+        }
+        let slow = inverse_sqrt(1.0f32 + (vx * vx + vy * vy) * 0.004)
+        p.vx = vx * slow
+        p.vy = vy * slow
+        p.x += p.vx
+        p.y += p.vy
+        hold_in(mut p)
+    }
+}
+
+@inline(always)
+fn hold_in(mut p: Particle) {
+    let x = p.x - CENTER
+    let y = p.y - CENTER
+    let r2 = x * x + y * y
+    if r2 <= DISH * DISH { return }
+    let inverse = inverse_sqrt(r2)
+    let ux = x * inverse
+    let uy = y * inverse
+    p.x = CENTER + ux * DISH
+    p.y = CENTER + uy * DISH
+    let outward = p.vx * ux + p.vy * uy
+    if outward > 0.0 {   // a little bounce
+        p.vx -= 1.25f32 * outward * ux
+        p.vy -= 1.25f32 * outward * uy
+    }
+}

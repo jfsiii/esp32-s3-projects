@@ -1,0 +1,144 @@
+# The porthole's screen and behavior, shared by the board and the desktop preview.
+substitutions:
+  # NOAA photographs the Americas every 10 minutes (GOES18 instead of GOES19 is the Pacific).
+  earth_url: https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/678x678.jpg
+  earth_refresh_ms: "600000"
+  # NASA's Solar Dynamics Observatory, in extreme ultraviolet.
+  sun_url: https://sdo.gsfc.nasa.gov/assets/img/latest/latest_512_0171.jpg
+  # NASA's drawing of the Moon for each hour of 2026.
+  moon_url: https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a005500/a005587/frames/730x730_1x1_30p.jpg/_jcr_content/items/moon.{frame}.jpg
+
+esphome:
+  includes:
+    - picture_loader.h
+    - porthole.h
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            views[0].url = "${earth_url}";
+            views[1].url = "${sun_url}";
+            views[2].url = "${moon_url}";
+            views[0].refresh_ms = ${earth_refresh_ms};
+            views[1].refresh_ms = 15 * 60000;
+            views[2].refresh_ms = 60 * 60000;
+    - priority: -100
+      then:
+        - script.execute: draw
+
+font:
+  - file: gfonts://Noto+Sans@600
+    id: font_name
+    size: 34
+    bpp: 4
+    glyphsets: [GF_Latin_Core]
+    ignore_missing_glyphs: true
+  - file: gfonts://Noto+Sans@500
+    id: font_small
+    size: 22
+    bpp: 4
+    glyphsets: [GF_Latin_Core]
+    ignore_missing_glyphs: true
+
+http_request:
+  id: http
+  timeout: 5s
+
+image:
+  - platform: online_image
+    id: download
+    url: ${earth_url}   # required but never fetched: the porthole downloads and decodes into this image
+    format: JPEG
+    type: RGB565
+    byte_order: LITTLE_ENDIAN
+
+interval:
+  - interval: 10ms
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return porthole.step(id(http), id(download), known_time(id(clock_time).utcnow()), network::is_connected());
+          then:
+            - script.execute: draw
+
+script:
+  - id: draw
+    then:
+      - lambda: |-
+          const View &view = porthole.view();
+          if (view.pixels != nullptr) {
+            lv_image_set_src(id(img_view), &view.image);
+            lv_obj_invalidate(id(img_view));
+            lv_obj_set_hidden(id(img_view), false);
+          } else {
+            lv_obj_set_hidden(id(img_view), true);
+            lv_obj_set_hidden(id(box_label), false);
+            id(hide_label).stop();
+          }
+          const std::string status = porthole.status(known_time(id(clock_time).utcnow()));
+          lv_label_set_text(id(lbl_name), view.name);
+          lv_label_set_text(id(lbl_status), status.c_str());
+          ESP_LOGI("porthole", "Showing %s, %s", view.name, status.c_str());
+          if (view.pixels != nullptr && !lv_obj_is_hidden(id(box_label)) && !id(hide_label).is_running())
+            id(hide_label).execute();
+
+  - id: hide_label
+    mode: restart
+    then:
+      - delay: 3s
+      - lvgl.widget.hide: box_label
+
+lvgl:
+  id: ui
+  bg_color: 0x000000
+  buffer_size: 12%
+  default_font: font_small
+  pages:
+    - id: page_porthole
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+      on_click:
+        - lambda: porthole.next();
+        - lvgl.widget.show: box_label
+        - script.stop: hide_label
+        - script.execute: draw
+      widgets:
+        - image:
+            id: img_view
+            align: CENTER
+            src: download
+            hidden: true
+            clickable: false
+        - obj:
+            id: box_label
+            align: CENTER
+            y: 130
+            width: SIZE_CONTENT
+            height: SIZE_CONTENT
+            radius: 28
+            border_width: 0
+            bg_color: 0x000000
+            bg_opa: 65%
+            pad_left: 26
+            pad_right: 26
+            pad_top: 8
+            pad_bottom: 10
+            clickable: false
+            scrollable: false
+            layout:
+              type: flex
+              flex_flow: COLUMN
+              flex_align_cross: CENTER
+              pad_row: 0
+            widgets:
+              - label:
+                  id: lbl_name
+                  text_font: font_name
+                  text_color: 0xFFFFFF
+                  text: ""
+              - label:
+                  id: lbl_status
+                  text_color: 0xD0D0D0
+                  text: ""

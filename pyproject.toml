@@ -1,0 +1,7 @@
+[project]
+name = "amoled-remote"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "esphome>=2026.10.2",
+]

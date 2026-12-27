@@ -1,0 +1,90 @@
+# AMOLED liquid, porthole and media remote
+
+Three programs for a Waveshare ESP32-S3-Touch-AMOLED-1.75C. The board runs one at a time; flash the one you want.
+
+## Liquid (`fluid.yaml`)
+
+A round dish of liquid metal. It doesn't use Wi-Fi or Home Assistant, so it can only be flashed over USB.
+
+- **Tilt** it and the liquid runs downhill. **Turn** it and the liquid lags behind.
+- **Tap** to splash, **drag** to stir, **hold still** to draw it in.
+- **Shout or clap** and it jumps. Sound only sets a loudness on the board; nothing is recorded or sent.
+- The **BOOT button** switches between metal and blood.
+
+`fluid.h` is the liquid and the drawing, `fluid_app.h` runs them on the chip's two cores. The particle forces come from the fluid on [Blood](https://github.com/anomalyco/blood)'s website (MIT). Every 10 seconds the log reports the frame rate, tilt and sound level.
+
+```sh
+uv run esphome compile fluid.yaml && uv run esphome upload fluid.yaml --device /dev/cu.usbmodem2101
+clang++ -std=c++20 -O2 test/test_fluid.cpp -o /tmp/test_fluid && /tmp/test_fluid   # the liquid alone
+uv run esphome compile fluid_preview.yaml && uv run python test/test_fluid.py      # the whole thing on a Mac
+```
+
+To see where the time goes, flash `fluid_profile.yaml` instead and run `uv run python test/profile_fluid.py`. It plays three scenes, checks both cores every millisecond, and prints the costliest functions and lines. Flash `fluid.yaml` again afterward.
+
+### The same liquid in Blood (`fluid_blood.yaml`)
+
+The physics, surface, painting, colors and loudness are written in [Blood](https://github.com/anomalyco/blood), in `liquid/`. The screen, sensors and tasks are still the C++ in `fluid_app.h`. Flash `fluid.yaml` to go back to the C++ liquid.
+
+Blood can't build for this chip. `liquid/build.py` has Blood write out its LLVM code for 32-bit WebAssembly, `liquid/to_c.py` turns that into C, and the chip's own GCC compiles it. Blood doesn't support this, so the build is written for version 0.0.24.
+
+```sh
+python3 liquid/build.py   # after every change in liquid/
+uv run esphome compile fluid_blood.yaml && uv run esphome upload fluid_blood.yaml --device /dev/cu.usbmodem2101
+bash test/compare_to_c.sh   # the translated C against Blood's own build, bit for bit
+uv run python test/bench_fluid.py   # times C++ and Blood on the board; flash fluid_blood.yaml again afterward
+uv run esphome compile fluid_blood_preview.yaml && uv run python test/test_fluid.py blood
+```
+
+A failed check in Blood code prints `Blood trap` and the kind of check to the log, then restarts the board.
+
+## Porthole (`porthole.yaml`)
+
+A window onto space as it looks now. Tap to change the view.
+
+- **Earth:** NOAA's GOES-19 weather satellite, a new photo every 10 minutes.
+- **Sun:** NASA's Solar Dynamics Observatory in extreme ultraviolet, checked every 15 minutes.
+- **Moon:** NASA's drawing for this hour, with the right phase. The drawings cover 2026; later years reuse the hour of 2026 with nearly the same phase.
+
+It needs Wi-Fi but not Home Assistant. If a download fails, the last picture stays and a tap shows its age.
+
+```sh
+uv run esphome compile porthole.yaml && uv run esphome upload porthole.yaml --device /dev/cu.usbmodem2101
+uv run esphome compile porthole_preview.yaml && uv run python test/test_porthole.py   # test on a Mac
+```
+
+## Media remote (`remote.yaml`)
+
+Turns a Waveshare ESP32-S3-Touch-AMOLED-1.75C into a remote for Home Assistant media players. The music plays on the player, never on the board.
+
+![Screens](screens.png)
+
+- Tap the middle: play or pause. If the player is off, it turns on.
+- Hold the middle: turn the player on or off.
+- Tap left or right: previous or next track.
+- Drag the ring: volume, sent when you let go.
+- Tap −, + or the speaker: volume and mute, for a player that uses `packages/volume_buttons.yaml` instead of the ring.
+- Swipe: change player. The remote remembers the last one.
+- After 60 seconds the screen goes black. The first tap only wakes it. Change this with `screen_off_after` in `packages/ui.yaml`.
+
+Behind the controls is the song's cover, when Apple's music search has one by the same artist. The board sends Apple the title and artist to find it.
+
+Controls the player doesn't support are hidden.
+
+### Before flashing
+
+1. Put your players in `packages/players.yaml`. For a different number, also change `PLAYER_COUNT` in `remote.h`. The build stops if you add players without raising it.
+2. Put your Wi-Fi name and password in `secrets.yaml`. Git ignores that file.
+
+### After flashing
+
+1. Add the device in Home Assistant with the `api_key` from `secrets.yaml`.
+2. In the ESPHome integration, open the device's settings and check "Allow the device to perform Home Assistant actions". Without it the screen updates but the buttons do nothing.
+
+### Commands
+
+```sh
+uv run esphome compile remote.yaml     # build the board's firmware
+uv run esphome compile preview.yaml && uv run python test/test_remote.py   # test on a Mac
+```
+
+The preview needs SDL2 (`brew install sdl2-compat`).

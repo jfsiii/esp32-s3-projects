@@ -1,0 +1,10 @@
+# The media players on the remote, in swipe order.
+# To add one, add an include with the next slot and raise PLAYER_COUNT in remote.h.
+packages:
+  player_0: !include
+    file: player.yaml
+    vars: { slot: 0, entity: media_player.family_room_tv_3 }
+  # This Cast player's volume is fixed, so its volume buttons go through Android TV Remote.
+  volume_0: !include
+    file: volume_buttons.yaml
+    vars: { slot: 0, entity: remote.living_room_family_room_tv_3 }

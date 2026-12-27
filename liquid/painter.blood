@@ -1,0 +1,205 @@
+/// Draws the surface one 4 pixel tall band at a time.
+namespace liquid
+
+const SCREEN: i32 = 466
+const EDGE: i32 = 1024
+const SOFT: i32 = 512
+/// Slopes of a level surface.
+const LEVEL: i32 = 0x40004000
+
+/// Mass as Surface has it, and both slopes in one number so that one addition moves both: y in the top half and x in
+/// the bottom, from 0 to 32767. The low 4 bits of y are 0, so dividing by 4 twice leaves nothing to spill into x.
+@derive(Copy)
+@repr(C)
+pub struct Point { mass: i32, slope: i32 }
+
+@repr(C)
+pub struct Painter {
+    upper: [Point; 119]
+    lower: [Point; 119]
+    down: [Point; 119]
+    along: [Point; 119]
+    /// One row of pixels. Its length is known when this compiles, which saves checking it for every pixel.
+    row: [u16; 468]
+    done_band: i32
+    done_from: i32
+    done_to: i32
+    shift_x: f32
+    shift_y: f32
+}
+
+/// Reflections slide as the dish tilts, since the room stays where it is. Call it before each frame.
+@export("liquid_look_from")
+pub fn look_from(mut painter: Painter, tilt_x: f32, tilt_y: f32) {
+    painter.done_band = -2
+    painter.shift_x = between(tilt_x, -1.0, 1.0) * 0.22
+    painter.shift_y = between(tilt_y, -1.0, 1.0) * 0.22
+}
+
+/// Which pixels of a band can be wet.
+@export("liquid_wet_pixels")
+pub fn wet_pixels(surface: Surface, band: u32, mut pixels: Extent) {
+    let both = surface.wet[band.to_u64() + 1]
+    both.include(surface.wet[band.to_u64() + 2].from, surface.wet[band.to_u64() + 2].to)
+    pixels = DRY
+    if both.to < 0 { return }
+    pixels.include(std.num.max(0, (both.from - 2) * 4), std.num.min(466, both.to * 4))
+}
+
+/// The visible part of a band, given the round screen.
+@export("liquid_span")
+pub fn span(band: i32, mut left: i32, mut width: i32) {
+    let top = std.f32.abs((band * CELL).to_f32() - CENTER)
+    let bottom = std.f32.abs((band * CELL + CELL).to_f32() - CENTER)
+    let y = if top < bottom { top } else { bottom }
+    let half = std.f32.sqrt(larger(0.0, CENTER * CENTER - y * y))
+    left = std.num.max(0, ((CENTER - half) / 4.0).to_i32()) * CELL
+    width = SCREEN - 2 * left
+}
+
+/// Fills `pixels`, which is `width` wide and up to 4 rows tall.
+@export("liquid_paint")
+@overflow(wrap)
+pub fn paint(mut painter: Painter, surface: Surface, shine: Shine, band: i32, left: i32, width: i32, mut pixels: [u16]) {
+    if band < 0 || left < 0 || width <= 0 || left + width > SCREEN { return }
+    let rows = std.num.min(CELL, SCREEN - band * CELL)
+    if rows <= 0 || pixels.len() < (rows * width).to_u64() { return }
+    let from = left >> 2
+    let to = (left + width + 3) >> 2
+    // The bottom edge of one band is the top edge of the next.
+    if band == painter.done_band + 1 && from == painter.done_from && to == painter.done_to {
+        // `painter.upper = painter.lower` would go through a copy on the stack.
+        for i in from.to_u32()..std.num.min(to.to_u32() + 1, 119) {
+            painter.upper[i.to_u64()] = painter.lower[i.to_u64()]
+        }
+    } else {
+        slopes(surface, band + 1, from, to, painter.shift_x, painter.shift_y, mut painter.upper)
+    }
+    slopes(surface, band + 2, from, to, painter.shift_x, painter.shift_y, mut painter.lower)
+    painter.done_band = band
+    painter.done_from = from
+    painter.done_to = to
+    for at in from.to_u32()..std.num.min(to.to_u32() + 1, 119) {
+        let i = at.to_u64()
+        let above = painter.upper[i]
+        let below = painter.lower[i]
+        painter.along[i] = above
+        painter.down[i] = Point { mass: (below.mass - above.mass) >> 2, slope: (below.slope - above.slope) >> 2 }
+    }
+    for n in 0..rows.to_u32() {
+        paint_row(mut painter.along, painter.down, shine, from.to_u32(), to.to_u32(), mut painter.row)
+        let start = (n * width.to_u32()).to_u64()
+        copy_row(painter.row, mut pixels[start..start + width.to_u64()])
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn copy_row(row: [u16; 468], mut to: [u16]) {
+    if to.len() > 468 { return }
+    for i in 0..to.len().to_u32() { to[i.to_u64()] = row[i.to_u64()] }
+}
+
+@inline(always)
+@overflow(wrap)
+fn paint_row(mut along: [Point; 119], down: [Point; 119], shine: Shine, from: u32, to: u32, mut out: [u16; 468]) {
+    if to > 118 { return }
+    let mass = along[from.to_u64()].mass
+    let slope = along[from.to_u64()].slope
+    for at in from..to {
+        let i = at.to_u64()
+        let next_mass = along[i + 1].mass
+        let next_slope = along[i + 1].slope
+        along[i].mass = mass + down[i].mass
+        along[i].slope = slope + down[i].slope
+        paint_four(mut out, (at - from) << 2, shine, mass, slope, next_mass, (next_slope - slope) >> 2)
+        mass = next_mass
+        slope = next_slope
+    }
+    along[to.to_u64()].mass = mass + down[to.to_u64()].mass
+    along[to.to_u64()].slope = slope + down[to.to_u64()].slope
+}
+
+@inline(always)
+@overflow(wrap)
+fn paint_four(mut out: [u16; 468], start: u32, shine: Shine, mass: i32, slope: i32, next_mass: i32, turn: i32) {
+    if start > 464 { return }
+    if mass >= EDGE + SOFT && next_mass >= EDGE + SOFT {
+        let second = slope + turn
+        let third = second + turn
+        out[start.to_u64()] = color(shine, slope)
+        out[start.to_u64() + 1] = color(shine, second)
+        out[start.to_u64() + 2] = color(shine, third)
+        out[start.to_u64() + 3] = color(shine, third + turn)
+    } else if mass <= EDGE && next_mass <= EDGE {
+        out[start.to_u64()] = 0
+        out[start.to_u64() + 1] = 0
+        out[start.to_u64() + 2] = 0
+        out[start.to_u64() + 3] = 0
+    } else {
+        paint_edge(mut out, start, shine, mass, slope, turn, (next_mass - mass) >> 2)
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+fn paint_edge(mut out: [u16; 468], start: u32, shine: Shine, start_mass: i32, start_slope: i32, turn: i32, rise: i32) {
+    if start > 464 { return }
+    let mass = start_mass
+    let slope = start_slope
+    for at in start..start + 4 {
+        out[at.to_u64()] = if mass <= EDGE { 0u16 }
+            else if mass >= EDGE + SOFT { color(shine, slope) }
+            else { fade(color(shine, slope), (mass - EDGE).to_u32()) }
+        mass += rise
+        slope += turn
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn color(shine: Shine, slope: i32) -> u16 {
+    let bits = slope.to_u32()
+    shine.colors[((bits >> 19 & 0xfc0) | (bits >> 9 & 63)).to_u64()]
+}
+
+@overflow(wrap)
+fn fade(color: u16, amount: u32) -> u16 {
+    let part = amount >> 4
+    let c = (color.to_u32() >> 8) | (color.to_u32() & 255) << 8
+    let dim = (((c & 0xf81f) * part) >> 5 & 0xf81f) | (((c & 0x07e0) * part) >> 5 & 0x07e0)
+    (dim >> 8 | (dim & 255) << 8).to_u16()
+}
+
+@overflow(wrap)
+fn slopes(surface: Surface, row: i32, from: i32, to: i32, shift_x: f32, shift_y: f32, mut out: [Point; 119]) {
+    let row = std.num.clamp(row, 1, LAST - 1)
+    let start = (row.to_u32() * 119).to_u64()
+    // Seen from close up, the far side of a flat pool mirrors a different part of the room than the near side.
+    let tilt_x = shift_x - 0.30
+    let tilt_y = shift_y + (row.to_f32() * 0.0084033613 - 0.5) * 0.6
+    slope_row(surface.height[start - GRID..start + 2 * GRID], surface.mass[start..start + GRID], from.to_u32(),
+        to.to_u32(), tilt_x, tilt_y, mut out)
+}
+
+/// `heights` is the row itself, between the ones above and below.
+@inline(always)
+@overflow(wrap)
+fn slope_row(heights: [u16], masses: [u16], from: u32, to: u32, tilt_x: f32, tilt_y: f32, mut out: [Point; 119]) {
+    let steep = 0.00013427734f32   // 2.2 / 16384
+    for i in from..std.num.min(to + 1, 119) {
+        let at = std.num.min(i + 1, 117).to_u64()
+        let mass = masses[at].to_i32()
+        if mass <= 0 {
+            out[i.to_u64()] = Point { mass, slope: LEVEL }
+            continue
+        }
+        let x = (heights[GRID + at - 1].to_i32() - heights[GRID + at + 1].to_i32()).to_f32() * steep
+        let y = (heights[at].to_i32() - heights[2 * GRID + at].to_i32()).to_f32() * steep
+        let scale = inverse_sqrt(1.0f32 + x * x + y * y)
+        let sx = between(x * scale + tilt_x + at.to_u32().to_f32() * 0.0050420168, -0.999, 0.999)
+        let sy = between(y * scale + tilt_y, -0.999, 0.999)
+        let high = ((sy + 1.0) * 16383.0).to_i32() & 0x7ff0
+        out[i.to_u64()] = Point { mass, slope: high << 16 | ((sx + 1.0) * 16383.0).to_i32() }
+    }
+}

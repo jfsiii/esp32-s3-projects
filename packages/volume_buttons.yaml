@@ -1,0 +1,15 @@
+# Shows -, + and mute for players[slot] and sends them to a Home Assistant remote entity (Android TV Remote).
+# For a player that can't change its own volume, such as a Cast device with fixed volume.
+esphome:
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: players[${slot}].volume_remote = "${entity}";
+
+text_sensor:
+  - platform: homeassistant
+    id: volume_${slot}_state
+    entity_id: ${entity}
+    on_value:
+      - lambda: players[${slot}].volume_remote_on = x == "on";
+      - script.execute: refresh

@@ -1,0 +1,57 @@
+# The Waveshare ESP32-S3-Touch-AMOLED-1.75C: chip, screen and touch.
+# Reset pins differ from the non-C 1.75, which ESPHome's display model describes.
+esp32:
+  variant: esp32s3
+  # The chip has 32MB, but ESPHome calls over-the-air updates at that size experimental.
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+i2c:
+  id: bus_i2c
+  sda: GPIO15
+  scl: GPIO14
+  frequency: 400kHz
+
+spi:
+  id: bus_qspi
+  type: quad
+  clk_pin: GPIO38
+  data_pins: [GPIO4, GPIO5, GPIO6, GPIO7]
+
+display:
+  - platform: mipi_spi
+    id: screen
+    model: WAVESHARE-ESP32-S3-TOUCH-AMOLED-1.75
+    spi_id: bus_qspi
+    bus_mode: quad
+    cs_pin: GPIO12
+    reset_pin: GPIO1
+    data_rate: 40MHz
+    auto_clear_enabled: false
+    update_interval: never
+
+touchscreen:
+  - platform: cst9220   # also drives the CST9217 on this board
+    id: touch
+    i2c_id: bus_i2c
+    display: screen
+    interrupt_pin: GPIO11
+    reset_pin: GPIO2
+    transform:
+      mirror_x: true
+      mirror_y: true
+
+lvgl:
+  displays: screen
+  touchscreens:
+    - touchscreen_id: touch
+      long_press_time: 800ms

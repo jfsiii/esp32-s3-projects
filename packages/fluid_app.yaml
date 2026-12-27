@@ -1,0 +1,27 @@
+# The liquid's behavior, shared by the board and the desktop preview.
+substitutions:
+  liquid: fluid.h   # packages/in_blood.yaml has the other one
+
+esphome:
+  includes:
+    - ${liquid}
+    - fluid_app.h
+  on_boot:
+    - priority: 200
+      then:
+        - lambda: app_fluid.setup();
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: app_fluid.report();
+
+lvgl:   # only blanks the screen; the liquid is drawn straight to it
+  id: ui
+  bg_color: 0x000000
+  buffer_size: 2%   # leaves the fast memory for the liquid
+  pages:
+    - id: page_empty
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false

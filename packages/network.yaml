@@ -1,12 +1,13 @@
-# Wi-Fi, Home Assistant and updates over the air. The liquid goes without.
+# Wi-Fi, Home Assistant and updates over the air. The liquid and the tuner go without.
+# The values come from 1Password; build with op run, as in README.md.
 wifi:
-  ssid: !secret wifi_ssid
-  password: !secret wifi_password
+  ssid: !env_var WIFI_SSID
+  password: !env_var WIFI_PASSWORD
 
 api:
   encryption:
-    key: !secret api_key
+    key: !env_var API_KEY
 
 ota:
   - platform: esphome
-    password: !secret ota_password
+    password: !env_var OTA_PASSWORD

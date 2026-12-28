@@ -1,4 +1,4 @@
-# AMOLED liquid, saxophone tuner, porthole and media remote
+# ESP32-S3 projects
 
 Four programs for a Waveshare ESP32-S3-Touch-AMOLED-1.75C. The board runs one at a time; flash the one you want.
 
@@ -80,7 +80,8 @@ A window onto space as it looks now. Tap to change the view.
 It needs Wi-Fi but not Home Assistant. If a download fails, the last picture stays and a tap shows its age.
 
 ```sh
-uv run esphome compile porthole.yaml && uv run esphome upload porthole.yaml --device /dev/cu.usbmodem2101
+op run --env-file op.env -- uv run esphome compile porthole.yaml   # see Private values
+op run --env-file op.env -- uv run esphome upload porthole.yaml --device /dev/cu.usbmodem2101
 uv run esphome compile porthole_preview.yaml && uv run python test/test_porthole.py   # test on a Mac
 ```
 
@@ -105,18 +106,24 @@ Controls the player doesn't support are hidden.
 ### Before flashing
 
 1. Put your players in `packages/players.yaml`. For a different number, also change `PLAYER_COUNT` in `remote.h`. The build stops if you add players without raising it.
-2. Put your Wi-Fi name and password in `secrets.yaml`. Git ignores that file.
+2. Set up the private values, as in [Private values](#private-values).
 
 ### After flashing
 
-1. Add the device in Home Assistant with the `api_key` from `secrets.yaml`.
+1. Add the device in Home Assistant with the `api_key` from 1Password.
 2. In the ESPHome integration, open the device's settings and check "Allow the device to perform Home Assistant actions". Without it the screen updates but the buttons do nothing.
 
 ### Commands
 
 ```sh
-uv run esphome compile remote.yaml     # build the board's firmware
+op run --env-file op.env -- uv run esphome compile remote.yaml   # build the board's firmware
 uv run esphome compile preview.yaml && uv run python test/test_remote.py   # test on a Mac
 ```
 
 The preview needs SDL2 (`brew install sdl2-compat`).
+
+## Private values
+
+The porthole and the media remote need a Wi-Fi name and password, a key for Home Assistant and a password for updates over the air. They are in a 1Password item called `amoled-remote`. `op.env` says where; change it to match your own vault. `op run` passes them to the build. If you have more than one 1Password account, set `OP_ACCOUNT` to the right one's sign-in address first. The liquid and the tuner don't use them.
+
+The firmware contains the values, and so can `.esphome/`. Don't share either one.

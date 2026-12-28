@@ -3,7 +3,7 @@
 # ffmpeg -f avfoundation -list_devices true -i "" lists the microphones; pass one's number to use it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-uv run esphome -s headless false -s preview_name amoled-tuner-window compile tuner_preview.yaml > .esphome/try_tuner.log 2>&1 || { tail -20 .esphome/try_tuner.log; exit 1; }
+uv run esphome compile tuner_window.yaml > .esphome/try_tuner.log 2>&1 || { tail -20 .esphome/try_tuner.log; exit 1; }
 program=$(find .esphome/build/amoled-tuner-window -name program -type f | head -1)
 folder=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$folder"' EXIT

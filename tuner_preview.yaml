@@ -1,26 +1,11 @@
-# The tuner on a Mac: test/test_tuner.py checks it, and test/try_tuner.sh opens it in a window. Never goes on the board.
+# The tuner on a Mac without a window, for test/test_tuner.py. The test controls it through a port that has no password,
+# so the window version leaves that out.
 substitutions:
   headless: "true"
   preview_name: amoled-tuner-preview
 
 packages:
-  ui: !include packages/tuner_ui.yaml
-
-esphome:
-  name: ${preview_name}
-  includes:
-    - pretend_microphone.h
-  on_boot:
-    - priority: -100
-      then:
-        - lambda: |-
-            if (const char *path = std::getenv("TUNER_SOUND"))
-              pretend_microphone.play(path);
-
-host:
-
-logger:
-  level: INFO
+  window: !include tuner_window.yaml
 
 api:
   port: 16056
@@ -35,19 +20,3 @@ api:
         - snapshot.take:
             id: screen
             filename: !lambda return filename;
-
-display:
-  - platform: sdl
-    id: screen
-    headless: ${headless}
-    dimensions: { width: 466, height: 466 }
-    auto_clear_enabled: false
-    update_interval: never
-
-lvgl:
-  displays: screen
-
-interval:
-  - interval: 5ms
-    then:
-      - lambda: "pretend_microphone.step([](const int16_t *pairs, size_t count) { tuner_app.hear(pairs, count); });"

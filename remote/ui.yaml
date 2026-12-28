@@ -1,0 +1,503 @@
+# The remote's screen and behavior, shared by the board and the desktop preview.
+substitutions:
+  screen_off_after: 60s
+  cover_search: https://itunes.apple.com/search
+
+esphome:
+  includes:
+    - remote.h
+    - finger_path.h
+    - ../shared/picture_loader.h
+    - cover.h
+
+globals:
+  - id: selected
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: volume_dragging
+    type: bool
+    initial_value: "false"
+
+font:
+  - file: gfonts://Noto+Sans@600
+    id: font_title
+    size: 34
+    bpp: 4
+    glyphsets: [GF_Latin_Core]
+    ignore_missing_glyphs: true
+  - file: gfonts://Noto+Sans@500
+    id: font_small
+    size: 24
+    bpp: 4
+    glyphsets: [GF_Latin_Core]
+    ignore_missing_glyphs: true
+  - file: gfonts://Material+Icons
+    id: icons_large
+    size: 88
+    bpp: 4
+    glyphs: ["\U0000E037", "\U0000E034", "\U0000E8AC"]   # play, pause, power
+  - file: gfonts://Material+Icons
+    id: icons_medium
+    size: 64
+    bpp: 4
+    glyphs: ["\U0000E044", "\U0000E045", "\U0000E15B", "\U0000E145"]   # next, previous, minus, plus
+  - file: gfonts://Material+Icons
+    id: icons_small
+    size: 26
+    bpp: 4
+    glyphs: ["\U0000E050", "\U0000E837", "\U0000E836"]   # volume, filled dot, hollow dot
+
+http_request:
+  id: http
+  timeout: 5s
+
+image:
+  - platform: online_image
+    id: cover
+    url: ${cover_search}   # required but never fetched: cover_loader downloads and decodes into this image
+    format: JPEG
+    type: RGB565
+    byte_order: LITTLE_ENDIAN
+    resize: 466x466
+
+interval:
+  - interval: 10ms
+    then:
+      - if:
+          condition:
+            lambda: return cover_loader.step(id(cover));
+          then:
+            - lambda: dim(id(cover).get_data_start(), id(cover).get_width() * id(cover).get_height());
+            - lvgl.image.update: { id: img_cover, src: cover }
+            - lvgl.widget.show: img_cover
+  # Home Assistant asks for the players a moment after it connects, and nothing announces that.
+  - interval: 500ms
+    then:
+      - if:
+          condition:
+            lambda: |-
+              static bool was_online = false;
+              const bool online = api::global_api_server->is_connected(true);
+              const bool changed = online != was_online;
+              was_online = online;
+              return changed;
+          then:
+            - script.execute: refresh
+
+script:
+  - id: find_cover
+    mode: restart
+    then:
+      # Skipping through songs should not search for each one.
+      - delay: 1s
+      - lambda: cover_requested = cover_song;
+      - http_request.get:
+          url: !lambda 'return "${cover_search}?media=music&entity=song&limit=5&term=" + url_escape(cover_song);'
+          capture_response: true
+          max_response_buffer_size: 16kB
+          on_response:
+            - lambda: |-
+                if (cover_requested != cover_song) return;
+                const std::string url = response->status_code == 200 ? pick_cover(body, cover_artist) : "";
+                ESP_LOGI("remote", "Cover: %s", url.empty() ? "none found" : url.c_str());
+                if (!url.empty()) cover_loader.start(id(http), id(cover), url);
+
+  - id: refresh
+    mode: restart
+    then:
+      # Home Assistant sends each attribute separately; draw once per burst.
+      - delay: 30ms
+      - lambda: |-
+          if (id(selected) < 0 || id(selected) >= PLAYER_COUNT) id(selected) = 0;
+          const Player &player = players[id(selected)];
+          const bool online = api::global_api_server->is_connected(true);
+          ESP_LOGI("remote", "Player: state '%s', title '%s', volume %.2f, features %u", player.state.c_str(),
+                   player.title.c_str(), player.volume, (unsigned) player.features);
+          auto show = [](lv_obj_t *widget, bool visible) {
+            lv_obj_set_hidden(widget, !visible);
+          };
+          // Setting the same text again would restart a scrolling title.
+          auto write = [](lv_obj_t *label, const std::string &text) {
+            if (text != lv_label_get_text(label)) lv_label_set_text(label, text.c_str());
+          };
+
+          const bool named = online && player.has_media() && !player.title.empty() && !player.artist.empty();
+          const std::string song = named ? player.title + " " + player.artist : "";
+          if (song != cover_song) {
+            cover_song = song;
+            cover_artist = player.artist;
+            show(id(img_cover), false);
+            cover_loader.stop(id(cover));
+            if (named) id(find_cover).execute();
+            else id(find_cover).stop();
+          }
+
+          write(id(lbl_player), online ? player.label() : "");
+          write(id(lbl_title), online ? player.headline() : "Not connected");
+          write(id(lbl_artist), online ? player.subline() : "Waiting for Home Assistant");
+
+          const bool tappable = *player.tap_action() || *player.hold_action();
+          show(id(btn_main), online && tappable);
+          write(id(ico_main), player.is_off() || !player.can_play_pause() ? "\uE8AC" : player.playing() ? "\uE034" : "\uE037");
+          show(id(btn_previous), online && player.can_skip_back());
+          show(id(btn_next), online && player.can_skip_ahead());
+
+          const bool volume = online && player.can_set_volume();
+          show(id(arc_volume), volume);
+          show(id(row_volume), volume);
+          if (volume && !id(volume_dragging)) {
+            const int percent = lroundf(player.volume * 100);
+            lv_arc_set_value(id(arc_volume), percent);
+            write(id(lbl_volume), std::to_string(percent));
+          }
+
+          const bool volume_buttons = online && player.can_step_volume();
+          show(id(btn_quieter), volume_buttons);
+          show(id(btn_louder), volume_buttons);
+          show(id(btn_mute), volume_buttons);
+
+          std::string dots;
+          for (int slot = 0; slot < PLAYER_COUNT; slot++) dots += slot == id(selected) ? "\uE837" : "\uE836";
+          write(id(lbl_dots), dots);
+          show(id(lbl_dots), online && PLAYER_COUNT > 1);
+
+  - id: send_action
+    mode: queued
+    parameters:
+      action: string
+    then:
+      - lambda: |-
+          ESP_LOGI("remote", "Button: action '%s'%s", action.c_str(), finger_path.slid() ? ", ignored as a swipe" : "");
+      - if:
+          condition:
+            # A finger that slid is swiping between players, not pressing.
+            lambda: return !action.empty() && !finger_path.slid();
+          then:
+            - homeassistant.action:
+                action: !lambda return action;
+                data:
+                  entity_id: !lambda return players[id(selected)].entity;
+
+  - id: send_volume
+    mode: queued
+    parameters:
+      command: string
+    then:
+      - lambda: |-
+          ESP_LOGI("remote", "Button: %s%s", command.c_str(), finger_path.slid() ? ", ignored as a swipe" : "");
+      - if:
+          condition:
+            lambda: return !finger_path.slid();
+          then:
+            - homeassistant.action:
+                action: remote.send_command
+                data:
+                  entity_id: !lambda return players[id(selected)].volume_remote;
+                  command: !lambda return command;
+
+  - id: select_player
+    parameters:
+      step: int
+    then:
+      - lambda: id(selected) = (id(selected) + step + PLAYER_COUNT) % PLAYER_COUNT;
+      - script.execute: refresh
+
+lvgl:
+  id: ui
+  bg_color: 0x000000
+  buffer_size: 12%
+  default_font: font_small
+  on_idle:
+    # Black pixels are off on an AMOLED, so covering the screen turns it off.
+    - timeout: ${screen_off_after}
+      then:
+        - lvgl.widget.show: sleep_cover
+  top_layer:
+    widgets:
+      # Takes the first touch, so waking the screen never presses a button.
+      - obj:
+          id: sleep_cover
+          hidden: true
+          align: CENTER
+          width: 466
+          height: 466
+          radius: 0
+          border_width: 0
+          bg_color: 0x000000
+          bg_opa: COVER
+          gesture_bubble: false
+          on_release:
+            - lvgl.widget.hide: sleep_cover
+  pages:
+    - id: page_remote
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+      # LVGL's own swipe triggers miss slow swipes. The buttons pass their touches up to here.
+      on_press:
+        - lambda: finger_path.start = point;
+      on_release:
+        - if:
+            condition:
+              lambda: return finger_path.swipe_step() != 0;
+            then:
+              - script.execute:
+                  id: select_player
+                  step: !lambda return finger_path.swipe_step();
+      widgets:
+        - image:
+            id: img_cover
+            align: CENTER
+            src: cover
+            hidden: true
+            clickable: false
+        - arc:
+            id: arc_volume
+            align: CENTER
+            width: 450
+            height: 450
+            min_value: 0
+            max_value: 100
+            value: 0
+            start_angle: 125
+            end_angle: 55
+            adjustable: true
+            hidden: true
+            # Only the ring itself takes touches, not the area inside it.
+            adv_hittest: true
+            # Dragging the ring must not count as a swipe between players.
+            gesture_bubble: false
+            arc_width: 30
+            arc_color: 0x333333
+            indicator:
+              arc_width: 30
+              arc_color: 0xFFFFFF
+            knob:
+              bg_color: 0xFFFFFF
+              pad_all: 3
+            on_press:
+              - lambda: id(volume_dragging) = true;
+            on_change:
+              - lambda: lv_label_set_text(id(lbl_volume), std::to_string((int) x).c_str());
+            on_release:
+              - lambda: |-
+                  id(volume_dragging) = false;
+                  // Keep the ring where the finger left it until Home Assistant answers.
+                  players[id(selected)].volume = x / 100.0f;
+                  ESP_LOGI("remote", "Volume ring: %d", (int) x);
+              - homeassistant.action:
+                  action: media_player.volume_set
+                  data:
+                    entity_id: !lambda return players[id(selected)].entity;
+                    volume_level: !lambda 'return str_sprintf("%.2f", x / 100.0f);'
+        - label:
+            id: lbl_player
+            align: CENTER
+            y: -142
+            width: 220
+            long_mode: DOT
+            text_align: CENTER
+            text_color: 0xBBBBBB
+            text: ""
+        - label:
+            id: lbl_title
+            align: CENTER
+            y: -94
+            width: 310
+            long_mode: SCROLL_CIRCULAR
+            text_align: CENTER
+            text_font: font_title
+            text_color: 0xFFFFFF
+            text: "Not connected"
+        - label:
+            id: lbl_artist
+            align: CENTER
+            y: -52
+            width: 330
+            height: 34
+            long_mode: DOT
+            text_align: CENTER
+            text_color: 0xBBBBBB
+            text: "Waiting for Home Assistant"
+        - button:
+            id: btn_previous
+            event_bubble: true
+            align: CENTER
+            x: -124
+            y: 34
+            width: 96
+            height: 96
+            radius: 48
+            hidden: true
+            bg_color: 0x000000
+            shadow_width: 0
+            pressed:
+              bg_color: 0x555555
+            on_short_click:
+              - script.execute:
+                  id: send_action
+                  action: media_player.media_previous_track
+            widgets:
+              - label:
+                  align: CENTER
+                  text_font: icons_medium
+                  text_color: 0xFFFFFF
+                  text: "\U0000E045"
+        - button:
+            id: btn_main
+            event_bubble: true
+            align: CENTER
+            y: 34
+            width: 132
+            height: 132
+            radius: 66
+            hidden: true
+            bg_color: 0xFFFFFF
+            shadow_width: 0
+            pressed:
+              bg_color: 0x999999
+            on_short_click:
+              - script.execute:
+                  id: send_action
+                  action: !lambda return players[id(selected)].tap_action();
+            on_long_press:
+              - script.execute:
+                  id: send_action
+                  action: !lambda return players[id(selected)].hold_action();
+            widgets:
+              - label:
+                  id: ico_main
+                  align: CENTER
+                  text_font: icons_large
+                  text_color: 0x000000
+                  text: "\U0000E037"
+        - button:
+            id: btn_next
+            event_bubble: true
+            align: CENTER
+            x: 124
+            y: 34
+            width: 96
+            height: 96
+            radius: 48
+            hidden: true
+            bg_color: 0x000000
+            shadow_width: 0
+            pressed:
+              bg_color: 0x555555
+            on_short_click:
+              - script.execute:
+                  id: send_action
+                  action: media_player.media_next_track
+            widgets:
+              - label:
+                  align: CENTER
+                  text_font: icons_medium
+                  text_color: 0xFFFFFF
+                  text: "\U0000E044"
+        - button:
+            id: btn_quieter
+            event_bubble: true
+            align: CENTER
+            x: -80
+            y: 152
+            width: 88
+            height: 88
+            radius: 44
+            hidden: true
+            bg_color: 0x333333
+            shadow_width: 0
+            pressed:
+              bg_color: 0x777777
+            on_short_click:
+              - script.execute:
+                  id: send_volume
+                  command: VOLUME_DOWN
+            widgets:
+              - label:
+                  align: CENTER
+                  text_font: icons_medium
+                  text_color: 0xFFFFFF
+                  text: "\U0000E15B"
+        - button:
+            id: btn_louder
+            event_bubble: true
+            align: CENTER
+            x: 80
+            y: 152
+            width: 88
+            height: 88
+            radius: 44
+            hidden: true
+            bg_color: 0x333333
+            shadow_width: 0
+            pressed:
+              bg_color: 0x777777
+            on_short_click:
+              - script.execute:
+                  id: send_volume
+                  command: VOLUME_UP
+            widgets:
+              - label:
+                  align: CENTER
+                  text_font: icons_medium
+                  text_color: 0xFFFFFF
+                  text: "\U0000E145"
+        - button:
+            id: btn_mute
+            event_bubble: true
+            align: CENTER
+            y: 176
+            width: 60
+            height: 60
+            radius: 30
+            hidden: true
+            bg_color: 0x333333
+            shadow_width: 0
+            pressed:
+              bg_color: 0x777777
+            on_short_click:
+              - script.execute:
+                  id: send_volume
+                  command: VOLUME_MUTE
+            widgets:
+              - label:
+                  align: CENTER
+                  text_font: icons_small
+                  text_color: 0xFFFFFF
+                  text: "\U0000E050"
+        - label:
+            id: lbl_dots
+            align: CENTER
+            y: 132
+            text_font: icons_small
+            text_color: 0xFFFFFF
+            text: ""
+        - obj:
+            id: row_volume
+            align: CENTER
+            y: 178
+            width: 110
+            height: 40
+            hidden: true
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            clickable: false
+            scrollable: false
+            layout:
+              type: flex
+              flex_flow: ROW
+              flex_align_main: CENTER
+              flex_align_cross: CENTER
+              pad_column: 6
+            widgets:
+              - label:
+                  text_font: icons_small
+                  text_color: 0xFFFFFF
+                  text: "\U0000E050"
+              - label:
+                  id: lbl_volume
+                  text_color: 0xFFFFFF
+                  text: "0"

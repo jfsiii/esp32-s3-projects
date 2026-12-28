@@ -1,0 +1,10 @@
+# Media remote for the Waveshare ESP32-S3-Touch-AMOLED-1.75C.
+packages:
+  board: !include ../shared/board.yaml
+  network: !include ../shared/network.yaml
+  ui: !include ui.yaml
+  players: !include players.yaml
+
+esphome:
+  name: amoled-remote
+  friendly_name: AMOLED Remote

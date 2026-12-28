@@ -1,0 +1,7 @@
+# Swaps the C++ liquid for the one written in Blood. Run blood/build.py first.
+esphome:
+  includes:
+    - blood/build/liquid.h
+  build_flags:
+    - -DFLUID_IN_BLOOD
+    - -Wl,${liquid_library}

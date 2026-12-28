@@ -1,0 +1,11 @@
+# fluid_preview.yaml with the liquid written in Blood, for: test/test_fluid.py blood
+substitutions:
+  liquid: fluid_blood.h
+  liquid_library: ../../../../../blood/build/libliquid-mac.a
+
+packages:
+  app: !include fluid_preview.yaml
+  blood: !include in_blood.yaml
+
+esphome:
+  name: amoled-fluid-blood-preview

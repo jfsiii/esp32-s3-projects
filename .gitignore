@@ -5,4 +5,5 @@ __pycache__/
 .preview-*.log
 .board-*.log
 backup/
-liquid/build/
+liquid/blood/build/
+/*/.gitignore

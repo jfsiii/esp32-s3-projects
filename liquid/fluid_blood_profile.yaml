@@ -1,0 +1,12 @@
+# fluid_profile.yaml for the liquid written in Blood.
+# Read it with: uv run python liquid/test/profile_fluid.py /dev/cu.usbmodem2101 amoled-fluid-blood
+substitutions:
+  liquid: fluid_blood.h
+  liquid_library: ../../../../blood/build/liquid-esp32s3.o
+
+packages:
+  fluid: !include fluid_profile.yaml
+  blood: !include in_blood.yaml
+
+esphome:
+  name: amoled-fluid-blood

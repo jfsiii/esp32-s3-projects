@@ -1,0 +1,41 @@
+name: Check
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  # Lists the unit and preview tasks in mise.toml, so a new one gets its own machine.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tasks: ${{ steps.plan.outputs.tasks }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+      - id: plan
+        run: |
+          tasks=$(mise tasks ls --json | jq -ce '[.[].name | select(test("^(unit|preview):"))] | select(length > 0)')
+          echo "tasks=$tasks" | tee -a "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    name: ${{ matrix.task }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        task: ${{ fromJSON(needs.plan.outputs.tasks) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - if: startsWith(matrix.task, 'preview:')
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libsdl2-dev
+      - run: mise run "$TASK"
+        env:
+          TASK: ${{ matrix.task }}

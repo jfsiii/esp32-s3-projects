@@ -31,6 +31,12 @@ def look(name):
     return x, y, len(wet) / (78 * 78 * 0.785), [sum(w[2][c] for w in wet) / count for c in range(3)]
 
 
+def changed(before, after):
+    """How much of the picture differs, from 0 to 1."""
+    pictures = [Image.open(SNAPSHOTS / f"{name}.bmp").convert("L") for name in (before, after)]
+    return sum(value for value in ImageChops.difference(*pictures).point(lambda v: v > 40 and 1).getdata()) / 466**2
+
+
 async def run():
     client = APIClient("127.0.0.1", 16055, None)
     for _ in range(50):
@@ -66,12 +72,21 @@ async def run():
     await asyncio.sleep(0.1)
     await act("finger", x=233, y=340, down=False)
     await snap("5-tap", 0.1)
-    pictures = [Image.open(SNAPSHOTS / f"{name}.bmp").convert("L") for name in ("4-settled", "5-tap")]
-    changed = sum(value for value in ImageChops.difference(*pictures).point(lambda v: v > 40 and 1).getdata()) / 466**2
-    check("a tap changes the picture", changed > 0.03, changed)
+    splash = changed("4-settled", "5-tap")
+    check("a tap changes the picture", splash > 0.03, splash)
+    if "blood" in sys.argv:
+        settled = await snap("6-calm", 9)  # still after about 8
+        await snap("6-calm-later", 0.1)
+        calm = changed("6-calm", "6-calm-later")
+        check("it settles again", calm < 0.001, calm)
     await act("world", tilt_x=0.0, tilt_y=1.0, loudness=0.9)
     loud = await snap("6-loud", 0.8)
-    check("a shout lifts it", loud[1] < settled[1] - 15, (settled, loud))
+    if "blood" in sys.argv:
+        await snap("6-loud-later", 0.1)
+        shiver = changed("6-loud", "6-loud-later")
+        check("a shout makes it shiver where it is", shiver > 0.002 and abs(loud[1] - settled[1]) < 15, (shiver, settled, loud))
+    else:
+        check("a shout lifts it", loud[1] < settled[1] - 15, (settled, loud))
     await act("world", tilt_x=0.0, tilt_y=0.0, loudness=0.0)
     await act("next_liquid")
     _, _, _, color = await snap("7-blood")

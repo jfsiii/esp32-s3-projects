@@ -1,0 +1,129 @@
+# The tuner's screen, shared by the board and the desktop preview.
+substitutions:
+  in_tune_cents: "20"   # hundredths of a semitone; a tuner for grown-ups might use 5
+
+esphome:
+  includes:
+    - tuner.h
+    - tuner_screen.h
+  build_flags:
+    - -DTUNER_IN_TUNE_CENTS=${in_tune_cents}
+
+font:
+  - file: gfonts://Noto+Sans@600
+    id: font_letter
+    size: 120
+    bpp: 4
+    glyphs: "ABCDEFG"
+  - file: gfonts://Noto+Music
+    id: font_letter_sign
+    size: 92
+    bpp: 4
+    glyphs: "♯♭"
+  - file: gfonts://Noto+Music
+    id: font_staff_sign
+    size: 50
+    bpp: 4
+    glyphs: "♯♭"
+  - file: gfonts://Noto+Music
+    id: font_clef
+    size: 88
+    bpp: 4
+    glyphs: "𝄞"
+  - file: gfonts://Noto+Sans@500
+    id: font_small
+    size: 26
+    bpp: 4
+    glyphs: "Play note"
+
+lvgl:
+  id: ui
+  bg_color: 0x000000
+  buffer_size: 12%
+  default_font: font_small
+  pages:
+    - id: page_tuner
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+      widgets:
+        - obj:   # tuner_screen.h draws the staff in here
+            id: box_staff
+            align: CENTER
+            x: -110
+            width: 170
+            height: 330
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            radius: 0
+            scrollable: false
+            clickable: false
+        - obj:   # where the ball belongs
+            id: ring
+            align: CENTER
+            x: 84
+            width: 206
+            height: 206
+            radius: 103
+            bg_opa: TRANSP
+            border_width: 4
+            border_color: 0x808080
+            scrollable: false
+            clickable: false
+        - obj:
+            id: ball
+            align: CENTER
+            x: 84
+            width: 184
+            height: 184
+            radius: 92
+            bg_color: 0x000000
+            bg_opa: COVER
+            border_width: 5
+            border_color: 0xFFFFFF
+            pad_all: 0
+            hidden: true
+            scrollable: false
+            clickable: false
+            layout:
+              type: flex
+              flex_flow: ROW
+              flex_align_main: CENTER
+              flex_align_cross: CENTER
+              pad_column: 2
+            widgets:
+              - label:
+                  id: lbl_letter
+                  text_font: font_letter
+                  text: ""
+              - label:
+                  id: lbl_sign
+                  text_font: font_letter_sign
+                  translate_y: -34   # raised, as in print
+                  text: ""
+        - label:
+            id: lbl_hint
+            align: CENTER
+            x: 84
+            text_color: 0xD0D0D0
+            text: "Play a note"
+
+interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          static TunerScreen screen_parts;
+          if (!screen_parts.ready())
+            screen_parts.setup({id(box_staff), id(ring), id(ball), id(lbl_letter), id(lbl_sign), id(lbl_hint)},
+                               id(font_staff_sign), id(font_clef));
+          if (tuner_app.listen())
+            screen_parts.show(tuner_app.shown());
+  - interval: 10s
+    then:
+      - lambda: |-
+          const auto &shown = tuner_app.shown();
+          ESP_LOGI("tuner", "%.1f Hz, %c%s%d %+.0f cents%s; loudest sample %d of 32767, %u looks missed", tuner_app.hz(),
+                   shown.note.letter(), shown.note.accidental() > 0 ? "#" : shown.note.accidental() < 0 ? "b" : "",
+                   shown.note.octave(), shown.cents, shown.playing ? "" : " (not playing)", tuner_app.take_peak(),
+                   (unsigned) tuner_app.take_missed());

@@ -1,0 +1,65 @@
+# `mise run ci` runs every check that needs no board and no private values.
+[tools]
+uv = "0.13"
+
+# Tasks take a share of 4 slots, for the 4 cores on GitHub's machines.
+[settings.task.lock_pools]
+esp32-cpu = "4"
+
+[tasks.ci]
+description = "Run every check"
+depends = ["unit:*", "preview:*"]
+
+[tasks.install]
+run = "uv sync --locked"
+
+[tasks."unit:liquid"]
+description = "The liquid alone"
+run = [
+  "mkdir -p .esphome",
+  "clang++ -std=c++20 -O2 liquid/test/test_fluid.cpp -o .esphome/test_fluid",
+  ".esphome/test_fluid",
+]
+lock = "esp32-cpu"
+
+[tasks."unit:tuner"]
+description = "The note finder alone, on made-up notes"
+run = [
+  "mkdir -p .esphome",
+  "clang++ -std=c++20 -O2 -Wall -Wextra tuner/test/test_tuner.cpp -o .esphome/test_tuner",
+  ".esphome/test_tuner",
+]
+lock = "esp32-cpu"
+
+# The previews need SDL2.
+[tasks."preview:liquid"]
+depends = ["install"]
+run = [
+  "uv run --no-sync esphome compile liquid/fluid_preview.yaml",
+  "uv run --no-sync python liquid/test/test_fluid.py",
+]
+lock = { name = "esp32-cpu", count = 2 }
+
+[tasks."preview:tuner"]
+depends = ["install"]
+run = [
+  "uv run --no-sync esphome compile tuner/tuner_preview.yaml",
+  "uv run --no-sync python tuner/test/test_tuner.py",
+]
+lock = { name = "esp32-cpu", count = 2 }
+
+[tasks."preview:porthole"]
+depends = ["install"]
+run = [
+  "uv run --no-sync esphome compile porthole/porthole_preview.yaml",
+  "uv run --no-sync python porthole/test/test_porthole.py",
+]
+lock = { name = "esp32-cpu", count = 2 }
+
+[tasks."preview:remote"]
+depends = ["install"]
+run = [
+  "uv run --no-sync esphome compile remote/preview.yaml",
+  "uv run --no-sync python remote/test/test_remote.py",
+]
+lock = { name = "esp32-cpu", count = 2 }

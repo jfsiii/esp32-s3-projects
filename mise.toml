@@ -1,4 +1,5 @@
-# `mise run ci` runs every check that needs no board and no private values.
+# `mise run ci` runs every quick check that needs no board and no private values.
+# `mise run firmware` compiles the firmware too, which takes minutes. GitHub runs both.
 [tools]
 uv = "0.13"
 
@@ -63,3 +64,28 @@ run = [
   "uv run --no-sync python remote/test/test_remote.py",
 ]
 lock = { name = "esp32-cpu", count = 2 }
+
+# The real firmware, with made-up Wi-Fi values. See firmware-check.sh.
+[tasks.firmware]
+description = "Compile the firmware of every program"
+depends = ["firmware:*"]
+
+[tasks."firmware:liquid"]
+depends = ["install"]
+run = "./firmware-check.sh liquid/fluid.yaml"
+lock = { name = "esp32-cpu", count = 4 }
+
+[tasks."firmware:tuner"]
+depends = ["install"]
+run = "./firmware-check.sh tuner/tuner.yaml"
+lock = { name = "esp32-cpu", count = 4 }
+
+[tasks."firmware:porthole"]
+depends = ["install"]
+run = "./firmware-check.sh porthole/porthole.yaml"
+lock = { name = "esp32-cpu", count = 4 }
+
+[tasks."firmware:remote"]
+depends = ["install"]
+run = "./firmware-check.sh remote/remote.yaml"
+lock = { name = "esp32-cpu", count = 4 }

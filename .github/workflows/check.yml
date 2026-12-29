@@ -6,7 +6,7 @@ permissions:
   contents: read
 
 jobs:
-  # Lists the unit and preview tasks in mise.toml, so a new one gets its own machine.
+  # Lists the unit, preview and firmware tasks in mise.toml, so a new one gets its own machine.
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -19,14 +19,14 @@ jobs:
           install: false
       - id: plan
         run: |
-          tasks=$(mise tasks ls --json | jq -ce '[.[].name | select(test("^(unit|preview):"))] | select(length > 0)')
+          tasks=$(mise tasks ls --json | jq -ce '[.[].name | select(test("^(unit|preview|firmware):"))] | select(length > 0)')
           echo "tasks=$tasks" | tee -a "$GITHUB_OUTPUT"
 
   run:
     needs: plan
     name: ${{ matrix.task }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
